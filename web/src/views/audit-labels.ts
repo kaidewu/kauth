@@ -1,0 +1,25 @@
+import type { AuditOperation } from "../types/audit";
+
+export const AUDIT_LABELS: Record<AuditOperation, string> = {
+  administrator_bootstrap: "Administrator created",
+  enrollment_code_issue: "Activation code issued",
+  enrollment_code_verify: "Activation code checked",
+  enrollment_complete: "Enrollment completed",
+  sign_in: "Sign-in",
+  session_end: "Session ended",
+  account_create: "Account created",
+  account_rename: "Account renamed",
+  account_disable: "Account disabled",
+  passkey_add: "Passkey added",
+  passkey_remove: "Passkey removed",
+  session_revoke: "Session revoked",
+  account_recover: "Account recovered",
+  group_create: "Group created",
+  group_member_add: "Group member added",
+  group_member_remove: "Group member removed",
+  application_register: "Application registered",
+  application_group_add: "Group allowed on application",
+  application_group_remove: "Group removed from application",
+  application_access: "Application access",
+  token_exchange: "Token exchange",
+};

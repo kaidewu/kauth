@@ -1,0 +1,38 @@
+name: image
+
+on:
+  push:
+    tags: ["v*.*.*"]
+
+permissions: {}
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the release
+        run: |
+          version="$(scripts/check-release.sh "$GITHUB_REF_NAME")"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build
+        run: docker build --pull --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" --label "org.opencontainers.image.version=$VERSION" --label org.opencontainers.image.licenses=MIT --tag "$IMAGE:$VERSION" .
+
+      - name: Push
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$VERSION"
+          # The Helm chart deploys by digest (image.repository and image.digest).
+          docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"

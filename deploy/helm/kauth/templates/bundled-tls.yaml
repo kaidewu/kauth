@@ -1,0 +1,23 @@
+{{- if not (and .Values.database.existingSecret .Values.redis.existingSecret) }}
+{{- /* Generated once and read back from the cluster on every upgrade. The CA key is not kept. */ -}}
+{{- $data := (lookup "v1" "Secret" .Release.Namespace "kauth-bundled-tls").data }}
+{{- if not $data }}
+{{- $ca := genCA "kauth-bundled-ca" 3650 }}
+{{- $data = dict "ca.crt" ($ca.Cert | b64enc) }}
+{{- range $name := list "postgres" "redis" }}
+{{- $host := printf "kauth-%s.%s.svc" $name $.Release.Namespace }}
+{{- $pair := genSignedCert $host nil (list $host) 3650 $ca }}
+{{- $_ := set $data (printf "%s.crt" $name) ($pair.Cert | b64enc) }}
+{{- $_ := set $data (printf "%s.key" $name) ($pair.Key | b64enc) }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kauth-bundled-tls
+  labels:
+    {{- include "kauth.labels" . | nindent 4 }}
+type: Opaque
+data:
+  {{- toYaml $data | nindent 2 }}
+{{- end }}

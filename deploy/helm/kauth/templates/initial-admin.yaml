@@ -1,0 +1,18 @@
+{{- if .Values.initialAdmin.username }}
+{{- $code := (lookup "v1" "Secret" .Release.Namespace "kauth-initial-admin").data | default dict | dig "code" "" }}
+{{- if not $code }}
+{{- /* 80 random bits. Kauth reads I, L and O as 1, 1 and 0 and refuses U, so swap them for unused digits. */ -}}
+{{- $symbols := randBytes 10 | b64dec | b32enc | replace "I" "8" | replace "L" "9" | replace "O" "0" | replace "U" "1" }}
+{{- $code = regexReplaceAll "^(.{4})(.{4})(.{4})(.{4})$" $symbols "${1}-${2}-${3}-${4}" | b64enc }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: kauth-initial-admin
+  labels:
+    {{- include "kauth.labels" . | nindent 4 }}
+type: Opaque
+data:
+  username: {{ .Values.initialAdmin.username | b64enc }}
+  code: {{ $code }}
+{{- end }}

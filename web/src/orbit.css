@@ -1,0 +1,150 @@
+/* The orbit: the record in the middle, what it reaches around it. */
+.plot {
+  position: relative;
+  aspect-ratio: 1.95;
+  inline-size: 100%;
+  min-block-size: 17rem;
+  background: radial-gradient(
+    ellipse 50% 48% at 50% 46%,
+    color-mix(in oklab, var(--accent) 15%, var(--ground)),
+    var(--ground)
+  );
+}
+
+.plot svg {
+  position: absolute;
+  inset: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  fill: none;
+}
+
+.plot :is(path, ellipse) {
+  vector-effect: non-scaling-stroke;
+}
+
+.ring {
+  stroke: color-mix(in oklab, var(--accent) 32%, transparent);
+}
+
+.ring.far {
+  stroke: color-mix(in oklab, var(--accent) 22%, transparent);
+}
+
+.ring.edge {
+  stroke: color-mix(in oklab, var(--accent) 38%, transparent);
+  stroke-width: 5;
+  stroke-dasharray: 1 11;
+}
+
+.beam {
+  stroke: var(--accent);
+  stroke-width: 1.5;
+}
+
+.node {
+  --s: 30px;
+  position: absolute;
+  inset: var(--y) auto auto var(--x);
+}
+
+.node > * {
+  position: absolute;
+  translate: -50% 0;
+}
+
+.node i {
+  display: grid;
+  place-items: center;
+  inline-size: var(--s);
+  block-size: var(--s);
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 5px color-mix(in oklab, var(--accent) 14%, var(--ground));
+  color: var(--on-accent);
+  font-style: normal;
+  font-weight: 600;
+  translate: -50% -50%;
+}
+
+.node b {
+  inset-block-start: calc(var(--s) / 2 + 7px);
+  max-inline-size: 7.5rem;
+  overflow: hidden;
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  text-shadow:
+    0 0 3px var(--ground),
+    0 0 3px var(--ground),
+    0 0 6px var(--ground);
+  white-space: nowrap;
+}
+
+.node[data-kind="application"] i {
+  border-radius: 5px;
+}
+
+.node[data-kind="group"] {
+  --s: 14px;
+}
+
+.node[data-kind="group"] i {
+  border: 3px solid var(--accent);
+  background: var(--ground);
+}
+
+.node.hub {
+  --s: 58px;
+}
+
+.node.hub i {
+  background: var(--accent);
+  font-size: 1.5rem;
+}
+
+.node.hub[data-kind="application"] i {
+  border-radius: 8px;
+}
+
+.node.off i {
+  border: 1.5px dashed var(--line);
+  background: var(--ground);
+  box-shadow: none;
+  color: var(--muted);
+}
+
+.node.off b {
+  color: var(--muted);
+}
+
+.plot.fresh .node i {
+  animation: pop 520ms var(--ease) both;
+  animation-delay: calc(var(--i) * 35ms);
+}
+
+.plot.fresh svg {
+  transform-origin: 50% 46%;
+  animation: bloom 700ms var(--ease) both;
+}
+
+@keyframes pop {
+  from {
+    scale: 0.3;
+    opacity: 0;
+  }
+}
+
+@keyframes bloom {
+  from {
+    scale: 0.86;
+    opacity: 0;
+  }
+}
+
+@container (width < 40rem) {
+  .plot {
+    aspect-ratio: 1.1;
+  }
+}

@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Applications - Kauth</title>
+    <link rel="stylesheet" href="/src/page.css" />
+    <link rel="stylesheet" href="/src/shell.css" />
+    <link rel="stylesheet" href="/src/orbit.css" />
+    <script type="module" src="/src/scheme.ts"></script>
+    <script type="module" src="/src/nav.ts"></script>
+    <script type="module" src="/src/applications.ts"></script>
+  </head>
+  <body class="shell">
+    <header class="side">
+      <span class="word">Kauth</span>
+      <nav class="index" aria-label="Console">
+        <a href="/console">Accounts</a>
+        <a href="/applications" aria-current="page">Applications</a>
+        <a href="/groups">Groups</a>
+        <a href="/audit">Security events</a>
+      </nav>
+      <div class="who">
+        <p id="identity" class="me" hidden>
+          <span class="quiet">Signed in as</span> <span id="signed-in-user"></span>
+        </p>
+        <a class="link" href="/passkeys">Passkeys</a>
+        <button id="sign-out" class="link" type="button" disabled>Sign out</button>
+      </div>
+      <button id="scheme" class="icon" type="button"></button>
+    </header>
+    <main>
+      <div class="head">
+        <h1>Applications</h1>
+        <p id="status" role="status" tabindex="-1"></p>
+      </div>
+      <noscript><p>This page needs JavaScript.</p></noscript>
+      <ul class="skeleton" aria-hidden="true">
+        <li></li>
+        <li></li>
+        <li></li>
+        <li></li>
+      </ul>
+      <div id="management" hidden>
+        <fieldset id="actions" disabled>
+          <div class="cols">
+            <section aria-labelledby="list-title">
+              <div class="bar">
+                <h2 id="list-title">All applications</h2>
+                <button id="add" type="button" aria-label="New application"><span class="plus"></span>New</button>
+              </div>
+              <p id="no-applications" class="muted" hidden>No applications yet.</p>
+              <ul id="applications" class="list"></ul>
+            </section>
+            <div class="detail">
+              <section id="registration" class="reading small" aria-labelledby="registration-title" hidden>
+                <h2 id="registration-title">Client secret of <span id="registered-name"></span></h2>
+                <code id="registered-client-secret"></code>
+                <p>Client ID: <span id="registered-client-id"></span></p>
+                <p>Shown once. Store it in the application's backend now, never in browser code.</p>
+              </section>
+              <section id="group-panel" class="record" aria-labelledby="allowed-title" hidden>
+                <h2 id="allowed-title" class="big" tabindex="-1">
+                  <span class="quiet">Allowed groups of</span> <span id="allowed-application"></span>
+                </h2>
+                <dl>
+                  <dt>Issuer</dt>
+                  <dd id="issuer"></dd>
+                  <dt>Client ID</dt>
+                  <dd id="client-id"></dd>
+                  <dt>Callback addresses</dt>
+                  <dd>
+                    <ul id="callbacks"></ul>
+                  </dd>
+                </dl>
+                <section class="sub" aria-labelledby="access-title">
+                  <h3 id="access-title">Access</h3>
+                  <div id="orbit" class="plot" aria-hidden="true"></div>
+                  <p id="reach"></p>
+                </section>
+                <section class="sub" aria-labelledby="allowed-heading">
+                  <h3 id="allowed-heading">Allowed groups</h3>
+                  <p class="muted">
+                    Only active members of an allowed group can enter. Kauth administrators get no exception.
+                  </p>
+                  <p id="no-allowed" hidden>No allowed groups. Nobody can enter this application.</p>
+                  <ul id="allowed" class="lines"></ul>
+                  <form id="allow-group" class="inline" method="post" hidden>
+                    <div class="field">
+                      <label for="new-allowed">Group</label>
+                      <select id="new-allowed" name="group" required></select>
+                    </div>
+                    <button type="submit">Allow group</button>
+                  </form>
+                  <p id="no-candidates" class="muted" hidden>
+                    No other group to allow. Create groups on the groups page.
+                  </p>
+                </section>
+              </section>
+            </div>
+          </div>
+          <dialog id="create-dialog" aria-labelledby="create-title">
+            <h2 id="create-title">New application</h2>
+            <p class="muted">Registration alone gives nobody access.</p>
+            <form id="register-application" method="post">
+              <div class="field">
+                <label for="new-application">Name</label>
+                <p id="application-name-rules">
+                  3 to 64 characters: letters, digits, dot, underscore or hyphen, starting with a letter
+                  or digit. Saved in lowercase.
+                </p>
+                <input
+                  id="new-application"
+                  name="name"
+                  aria-describedby="application-name-rules"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  autofocus
+                  required
+                />
+              </div>
+              <div class="field">
+                <label for="new-callbacks">Callback addresses</label>
+                <p id="callback-rules">
+                  One per line: the complete HTTPS address with its path, exactly as the application sends
+                  it.
+                </p>
+                <textarea
+                  id="new-callbacks"
+                  name="callbacks"
+                  rows="3"
+                  aria-describedby="callback-rules"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                  required
+                ></textarea>
+              </div>
+              <div class="pair">
+                <button id="create-cancel" type="button">Cancel</button>
+                <button class="primary" type="submit">Register application</button>
+              </div>
+            </form>
+          </dialog>
+        </fieldset>
+      </div>
+    </main>
+  </body>
+</html>

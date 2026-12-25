@@ -1,0 +1,69 @@
+publicUrl: ""
+
+image:
+  repository: ""
+  digest: ""
+  pullPolicy: IfNotPresent
+
+# Name a Secret with the URL of your own PostgreSQL. Empty: the chart runs one, without backups.
+database:
+  existingSecret: ""
+  secretKey: url
+  bundled:
+    image: postgres:18.7@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+    storage: 1Gi
+    storageClassName: ""
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        memory: 512Mi
+
+# Name a Secret with the URL of your own Redis. Empty: the chart runs one, in memory only.
+redis:
+  existingSecret: ""
+  secretKey: url
+  bundled:
+    image: redis:7@sha256:19f8c410eb398a34e767a57c9fd37cb9fb6e8c7b34439db8e8b856d861c10669
+    resources:
+      requests:
+        cpu: 20m
+        memory: 32Mi
+      limits:
+        memory: 192Mi
+
+# Created at the first start, with a one-time code in the Secret kauth-initial-admin. Empty: create the
+# administrator with the bootstrap-admin command instead.
+initialAdmin:
+  username: admin
+
+signingKey:
+  existingSecret: kauth-signing-key
+  secretKey: key
+
+# Only for your own PostgreSQL or Redis, when a private CA signs its certificate.
+dependencyTls:
+  caConfigMap:
+    name: ""
+    key: ca.crt
+
+ingress:
+  className: ""
+  tls:
+    secretName: ""
+  annotations: {}
+
+networkPolicy:
+  ingressControllerNamespace: ""
+  ingressControllerPodLabels: {}
+
+logLevel: info
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi

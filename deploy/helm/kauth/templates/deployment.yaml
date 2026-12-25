@@ -1,0 +1,133 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kauth
+  labels:
+    {{- include "kauth.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "kauth.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kauth.labels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include "kauth.env" . | sha256sum }}
+    spec:
+      serviceAccountName: kauth
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kauth
+          image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          env:
+            {{- include "kauth.env" . | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: health
+              containerPort: 8081
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz/live
+              port: health
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /healthz/ready
+              port: health
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: postgres-url
+              mountPath: /var/run/secrets/kauth/postgres
+              readOnly: true
+            - name: redis-url
+              mountPath: /var/run/secrets/kauth/redis
+              readOnly: true
+            - name: signing-key
+              mountPath: /var/run/secrets/kauth/signing
+              readOnly: true
+            {{- if .Values.initialAdmin.username }}
+            - name: initial-admin
+              mountPath: /var/run/secrets/kauth/initial-admin
+              readOnly: true
+            {{- end }}
+            {{- if include "kauth.caSource" (list . .Values.database) }}
+            - name: database-ca
+              mountPath: /etc/kauth/database-ca
+              readOnly: true
+            {{- end }}
+            {{- if include "kauth.caSource" (list . .Values.redis) }}
+            - name: redis-ca
+              mountPath: /etc/kauth/redis-ca
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: postgres-url
+          secret:
+            secretName: {{ .Values.database.existingSecret | default "kauth-postgres" | quote }}
+            defaultMode: 0440
+            optional: false
+            items:
+              - key: {{ ternary .Values.database.secretKey "url" (ne .Values.database.existingSecret "") | quote }}
+                path: url
+        - name: redis-url
+          secret:
+            secretName: {{ .Values.redis.existingSecret | default "kauth-redis" | quote }}
+            defaultMode: 0440
+            optional: false
+            items:
+              - key: {{ ternary .Values.redis.secretKey "url" (ne .Values.redis.existingSecret "") | quote }}
+                path: url
+        - name: signing-key
+          secret:
+            secretName: {{ .Values.signingKey.existingSecret | quote }}
+            defaultMode: 0440
+            optional: false
+            items:
+              - key: {{ .Values.signingKey.secretKey | quote }}
+                path: key
+        {{- if .Values.initialAdmin.username }}
+        - name: initial-admin
+          secret:
+            secretName: kauth-initial-admin
+            defaultMode: 0440
+            optional: false
+            items:
+              - key: code
+                path: code
+        {{- end }}
+        {{- with include "kauth.caSource" (list . .Values.database) }}
+        - name: database-ca
+          {{- . | nindent 10 }}
+        {{- end }}
+        {{- with include "kauth.caSource" (list . .Values.redis) }}
+        - name: redis-ca
+          {{- . | nindent 10 }}
+        {{- end }}

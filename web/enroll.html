@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Register a passkey - Kauth</title>
+    <link rel="stylesheet" href="/src/page.css" />
+    <link rel="stylesheet" href="/src/entry.css" />
+    <script type="module" src="/src/enroll.ts"></script>
+    <script type="module" src="/src/scheme.ts"></script>
+    <script type="module" src="/src/scene.ts"></script>
+  </head>
+  <body class="entry long">
+    <span class="word">Kauth</span>
+    <button id="scheme" class="icon" type="button"></button>
+    <main>
+      <h1>Register a passkey</h1>
+      <p>Enter your username and the one-time code you were given.</p>
+      <noscript><p>This page needs JavaScript.</p></noscript>
+      <form id="enrollment" method="post">
+        <fieldset id="fields" disabled>
+          <label for="username">Username</label>
+          <input
+            id="username"
+            name="username"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+          />
+          <label for="code">One-time code</label>
+          <input
+            id="code"
+            name="code"
+            autocomplete="one-time-code"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+          />
+          <button class="primary" type="submit">Register passkey</button>
+        </fieldset>
+      </form>
+      <p id="status" role="status" tabindex="-1"></p>
+      <p><a href="/">Sign in</a></p>
+    </main>
+    <canvas id="scene" aria-hidden="true"></canvas>
+  </body>
+</html>

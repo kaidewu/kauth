@@ -1,0 +1,443 @@
+/* The console: side index, a list and the record picked from it. */
+.shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+}
+
+.side {
+  display: grid;
+  grid-template: "word who scheme" auto "nav nav nav" auto / 1fr auto auto;
+  align-items: center;
+  gap: 0 0.25rem;
+  padding: 0.5rem 0.75rem;
+  border-block-end: 1px solid var(--hair);
+}
+
+.side .word {
+  grid-area: word;
+  padding-inline: 0.5rem;
+  font-size: 1.0625rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.side #scheme {
+  grid-area: scheme;
+}
+
+.who {
+  grid-area: who;
+  display: flex;
+  align-items: center;
+}
+
+.me {
+  display: none;
+  padding-inline: 0.625rem;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+
+.link {
+  display: flex;
+  align-items: center;
+  min-block-size: 44px;
+  padding-inline: 0.5rem;
+  border: 0;
+  font-weight: 400;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.index {
+  grid-area: nav;
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.index a {
+  display: flex;
+  align-items: center;
+  min-block-size: 44px;
+  padding-inline: 0.625rem;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.index a[aria-current] {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+:is(.link, .index a, .list button):hover {
+  color: var(--accent);
+}
+
+.index :focus-visible {
+  outline-offset: -3px;
+}
+
+.shell main {
+  --pad: 1.25rem;
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: 1.25rem;
+  padding: 1.5rem var(--pad) 3rem;
+}
+
+.head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 1.5rem;
+}
+
+.head h1 {
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.028em;
+}
+
+.cols {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 2rem;
+}
+
+.detail,
+.record,
+.stack {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1.5rem;
+  min-inline-size: 0;
+}
+
+.sub {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.625rem;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  min-block-size: 44px;
+  margin-block-end: 0.5rem;
+}
+
+.bar h2,
+.sub > h3 {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.plus {
+  inline-size: 11px;
+  block-size: 11px;
+  background: linear-gradient(currentColor, currentColor) 50% / 100% 1.5px no-repeat,
+    linear-gradient(currentColor, currentColor) 50% / 1.5px 100% no-repeat;
+}
+
+/* The list: one row is one button. */
+
+.list {
+  border-block-start: 1px solid var(--hair);
+}
+
+.list button {
+  justify-content: start;
+  gap: 0.75rem;
+  inline-size: 100%;
+  min-block-size: 48px;
+  padding: 8px 0;
+  border: 0;
+  border-block-end: 1px solid var(--hair);
+  border-radius: 0;
+  font-weight: 400;
+  text-align: start;
+}
+
+.list button::before {
+  content: "";
+  flex: none;
+  inline-size: 9px;
+  block-size: 9px;
+  border: 1.5px solid var(--line);
+  border-radius: 50%;
+}
+
+.list strong {
+  margin-inline-end: auto;
+  font-weight: 500;
+}
+
+.list .state {
+  color: var(--muted);
+}
+
+.list [aria-current] {
+  color: var(--accent);
+}
+
+.list [aria-current]::before {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--accent) 22%, transparent);
+}
+
+.list [aria-current] strong {
+  font-weight: 650;
+}
+
+.list [aria-current] .state {
+  color: inherit;
+}
+
+.state[data-state="pending"] {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.state[data-state="disabled"] {
+  text-decoration: line-through;
+}
+
+.skeleton {
+  display: none;
+}
+
+main:has(#status[data-state="checking"]) .skeleton {
+  display: grid;
+  max-inline-size: 18rem;
+}
+
+.skeleton li {
+  display: flex;
+  align-items: center;
+  block-size: 48px;
+}
+
+.skeleton li::before {
+  content: "";
+  inline-size: 6rem;
+  block-size: 0.75rem;
+  background: var(--fill);
+}
+
+.skeleton li:nth-child(even)::before {
+  inline-size: 4rem;
+}
+
+/* The record */
+
+.title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.big {
+  justify-self: start;
+  font-size: clamp(2.5rem, 7cqi, 4rem);
+  font-weight: 700;
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+  outline-offset: 6px;
+}
+
+.facts {
+  display: flex;
+  gap: 0.75rem;
+  margin-block-start: 0.375rem;
+  color: var(--muted);
+}
+
+.reading {
+  display: grid;
+  gap: 0.5rem;
+  padding-block: 1.25rem 1.375rem;
+  border-block: 1px solid var(--accent);
+}
+
+.reading code {
+  color: var(--accent);
+  font-size: clamp(1.375rem, 3.3cqi, 2.375rem);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.03em;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.reading.small code {
+  font-size: 1rem;
+  letter-spacing: 0;
+}
+
+.lines,
+.record dl {
+  border-block: 1px solid var(--hair);
+}
+
+:is(.list, .lines):empty {
+  display: none;
+}
+
+.lines li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 1rem;
+  min-block-size: 60px;
+  padding-block: 0.5rem;
+}
+
+.lines li + li {
+  border-block-start: 1px solid var(--hair);
+}
+
+.lines li > div {
+  display: grid;
+}
+
+.lines strong {
+  font-weight: 500;
+}
+
+.lines span {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.lines div > span:first-child {
+  color: var(--ink);
+  font-size: 1em;
+}
+
+.record dl {
+  padding-block: 0.875rem;
+}
+
+dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+dd {
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+dd + dt {
+  padding-block-start: 0.75rem;
+}
+
+.inline {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 0.75rem;
+}
+
+/* A signed-in page without the console's index. */
+
+.shell.plain .side {
+  grid-template: "word scheme" auto / 1fr auto;
+}
+
+.shell.plain main {
+  inline-size: 100%;
+  max-inline-size: 44rem;
+  margin-inline: auto;
+}
+
+.shell.plain h1 {
+  font-size: clamp(2.5rem, 9cqi, 4rem);
+  line-height: 1.02;
+  letter-spacing: -0.045em;
+}
+
+@container (width >= 40rem) {
+  .cols {
+    grid-template-columns: minmax(12.5rem, 3fr) minmax(0, 8fr);
+  }
+}
+
+@media (width >= 44rem) {
+  .me {
+    display: block;
+  }
+
+  .shell main {
+    --pad: 1.75rem;
+  }
+}
+
+@media (width >= 66rem) {
+  .shell:not(.plain) {
+    grid-template-columns: 13.5rem minmax(0, 1fr);
+    align-content: stretch;
+  }
+
+  .shell:not(.plain) .side {
+    grid-template: "word scheme" auto "nav nav" auto "who who" 1fr / 1fr auto;
+    position: sticky;
+    inset-block-start: 0;
+    align-items: start;
+    gap: 0.75rem 0;
+    block-size: 100svh;
+    padding: 1rem 0.75rem;
+    border: 0;
+    border-inline-end: 1px solid var(--hair);
+    overflow-y: auto;
+  }
+
+  .side .word {
+    align-self: center;
+    padding-inline: 0.625rem;
+  }
+
+  .shell:not(.plain) .index {
+    flex-direction: column;
+  }
+
+  .shell:not(.plain) .who {
+    display: grid;
+    padding-block-start: 0.75rem;
+    border-block-start: 1px solid var(--hair);
+  }
+
+  .me {
+    padding-block: 0.5rem;
+  }
+
+  .link {
+    justify-content: start;
+    padding-inline: 0.625rem;
+  }
+
+  .shell main {
+    --pad: 2.5rem;
+    max-inline-size: 1180px;
+    padding-block-start: 1.75rem;
+  }
+
+  .cols {
+    gap: 2.75rem;
+  }
+}

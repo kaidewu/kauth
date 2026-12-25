@@ -1,0 +1,265 @@
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+use super::session::is_live;
+use super::{DependencyError, PostgresStore, audit, decide_access};
+use crate::domain::{
+    APPLICATION_ACCESS_SECS, AUTHORIZATION_CODE_SECS, AccountStatus, AuditActor, AuditEvent,
+    AuditOperation, AuditOutcome, AuditReason, AuthorizationDecision, AuthorizationRequest,
+    Callbacks, ExchangeRejection, IdentityGrant, SESSION_ABSOLUTE_SECS, TokenRequest,
+};
+
+/// What the store decided for a code presented by an authenticated application.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExchangeDecision {
+    Granted(IdentityGrant),
+    Refused {
+        account_id: Option<Uuid>,
+        reason: AuditReason,
+    },
+}
+
+async fn record_exchange(
+    conn: &mut PgConnection,
+    account_id: Option<Uuid>,
+    application_id: Uuid,
+    refused: Option<AuditReason>,
+) -> Result<(), DependencyError> {
+    let event = AuditEvent {
+        operation: AuditOperation::TokenExchange,
+        actor: account_id.map_or(AuditActor::Unauthenticated, AuditActor::Account),
+        target: account_id,
+        outcome: refused.map_or(AuditOutcome::Success, AuditOutcome::Denied),
+    };
+    audit::record_for_application(conn, event, Some(application_id), None).await
+}
+
+async fn why_not_consumed(
+    conn: &mut PgConnection,
+    code_hash: &[u8; 32],
+    request: &TokenRequest,
+) -> Result<ExchangeRejection, DependencyError> {
+    let row: Option<(bool, bool, bool)> = sqlx::query_as(
+        "SELECT consumed_at IS NOT NULL, \
+         clock_timestamp() - decided_at >= make_interval(secs => $2), callback <> $3 \
+         FROM authorization_codes WHERE code_hash = $1",
+    )
+    .bind(code_hash.as_slice())
+    .bind(f64::from(AUTHORIZATION_CODE_SECS))
+    .bind(&request.callback)
+    .fetch_optional(conn)
+    .await?;
+    Ok(match row {
+        Some((true, _, _)) => ExchangeRejection::CodeUsed,
+        None | Some((_, true, _)) => ExchangeRejection::CodeExpired,
+        Some((_, _, true)) => ExchangeRejection::CallbackMismatch,
+        Some(_) => ExchangeRejection::VerifierMismatch,
+    })
+}
+
+impl PostgresStore {
+    /// Whether the secret hash belongs to the application.
+    pub async fn authenticate_application(
+        &self,
+        application_id: Uuid,
+        secret_hash: &[u8; 32],
+    ) -> Result<bool, DependencyError> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM applications WHERE id = $1 AND secret_hash = $2)",
+        )
+        .bind(application_id)
+        .bind(secret_hash.as_slice())
+        .fetch_one(&self.pool)
+        .await
+        .map_err(Into::into)
+    }
+
+    /// Consumes a code at most once. The caller has authenticated the application. A refusal is
+    /// audited and leaves the code as it was.
+    pub async fn exchange_code(
+        &self,
+        application_id: Uuid,
+        code_hash: Option<&[u8; 32]>,
+        request: &TokenRequest,
+    ) -> Result<ExchangeDecision, DependencyError> {
+        let mut tx = self.pool.begin().await?;
+        let code: Option<(Uuid, Uuid)> = match code_hash {
+            Some(hash) => {
+                sqlx::query_as(
+                    "SELECT account_id, session_id FROM authorization_codes \
+                     WHERE code_hash = $1 AND application_id = $2",
+                )
+                .bind(hash.as_slice())
+                .bind(application_id)
+                .fetch_optional(&mut *tx)
+                .await?
+            }
+            None => None,
+        };
+        let (Some(code_hash), Some((account_id, session_id))) = (code_hash, code) else {
+            let reason = AuditReason::Exchange(ExchangeRejection::UnknownCode);
+            record_exchange(&mut tx, None, application_id, Some(reason)).await?;
+            tx.commit().await?;
+            return Ok(ExchangeDecision::Refused {
+                account_id: None,
+                reason,
+            });
+        };
+        let refused = |reason| ExchangeDecision::Refused {
+            account_id: Some(account_id),
+            reason,
+        };
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM accounts WHERE id = $1 FOR UPDATE")
+                .bind(account_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let live = is_live(&mut tx, session_id, account_id).await?;
+        if !live && AccountStatus::parse(&status) == Some(AccountStatus::Active) {
+            let reason = AuditReason::Exchange(ExchangeRejection::SessionEnded);
+            record_exchange(&mut tx, Some(account_id), application_id, Some(reason)).await?;
+            tx.commit().await?;
+            return Ok(refused(reason));
+        }
+        if let Err(denial) = decide_access(&mut tx, account_id, application_id).await? {
+            let reason = AuditReason::Access(denial);
+            record_exchange(&mut tx, Some(account_id), application_id, Some(reason)).await?;
+            tx.commit().await?;
+            return Ok(refused(reason));
+        }
+        if !live {
+            return Err(DependencyError::Other);
+        }
+        // The one guard of single use, age, callback and PKCE.
+        let consumed: Option<(Option<String>, i64, i64, i64)> = sqlx::query_as(
+            "UPDATE authorization_codes c SET consumed_at = clock_timestamp() \
+             FROM sso_sessions s WHERE s.id = c.session_id AND c.code_hash = $1 \
+             AND c.consumed_at IS NULL \
+             AND clock_timestamp() - c.decided_at < make_interval(secs => $2) \
+             AND c.callback = $3 AND c.code_challenge = $4 \
+             RETURNING c.nonce, floor(extract(epoch FROM c.consumed_at))::bigint, \
+             floor(extract(epoch FROM c.decided_at))::bigint + $5, \
+             floor(extract(epoch FROM s.authenticated_at))::bigint",
+        )
+        .bind(code_hash.as_slice())
+        .bind(f64::from(AUTHORIZATION_CODE_SECS))
+        .bind(&request.callback)
+        .bind(request.challenge.as_slice())
+        .bind(i64::from(APPLICATION_ACCESS_SECS))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((nonce, issued_at, expires_at, auth_time)) = consumed else {
+            let rejection = why_not_consumed(&mut tx, code_hash, request).await?;
+            // The `application_access` success belongs to an issued token only.
+            tx.rollback().await?;
+            let reason = AuditReason::Exchange(rejection);
+            let mut conn = self.pool.acquire().await?;
+            record_exchange(&mut conn, Some(account_id), application_id, Some(reason)).await?;
+            return Ok(refused(reason));
+        };
+        record_exchange(&mut tx, Some(account_id), application_id, None).await?;
+        tx.commit().await?;
+        Ok(ExchangeDecision::Granted(IdentityGrant {
+            account_id,
+            nonce,
+            issued_at,
+            expires_at,
+            auth_time,
+        }))
+    }
+
+    /// `None` for an unknown application.
+    pub async fn application_callbacks(
+        &self,
+        application_id: Uuid,
+    ) -> Result<Option<Callbacks>, DependencyError> {
+        let callbacks: Option<Vec<String>> =
+            sqlx::query_scalar("SELECT callbacks FROM applications WHERE id = $1")
+                .bind(application_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        callbacks
+            .map(|raw| Callbacks::parse(&raw).map_err(|_| DependencyError::Other))
+            .transpose()
+    }
+
+    /// Decides a validated request and stores the code hash only when it is granted. A denial is
+    /// audited and committed.
+    pub async fn authorize(
+        &self,
+        session_hash: &[u8; 32],
+        request: &AuthorizationRequest,
+        code_hash: &[u8; 32],
+    ) -> Result<AuthorizationDecision, DependencyError> {
+        let mut tx = self.pool.begin().await?;
+        // Ended sessions too: they can still lead to a denial, until their absolute age, so that
+        // an old cookie does not add audit rows for ever.
+        let session: Option<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT id, account_id FROM sso_sessions WHERE token_hash = $1 \
+             AND clock_timestamp() - authenticated_at < make_interval(secs => $2)",
+        )
+        .bind(session_hash.as_slice())
+        .bind(f64::from(SESSION_ABSOLUTE_SECS))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((session_id, account_id)) = session else {
+            return Ok(AuthorizationDecision::SignInRequired);
+        };
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM accounts WHERE id = $1 FOR UPDATE")
+                .bind(account_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let live = is_live(&mut tx, session_id, account_id).await?;
+        if !live && AccountStatus::parse(&status) == Some(AccountStatus::Active) {
+            return Ok(AuthorizationDecision::SignInRequired);
+        }
+        if live && let Some(max_age) = request.max_age {
+            let too_old: bool = sqlx::query_scalar(
+                "SELECT clock_timestamp() - authenticated_at > make_interval(secs => $2) \
+                 FROM sso_sessions WHERE id = $1",
+            )
+            .bind(session_id)
+            .bind(f64::from(max_age))
+            .fetch_one(&mut *tx)
+            .await?;
+            if too_old {
+                return Ok(AuthorizationDecision::SignInRequired);
+            }
+        }
+        if let Err(denial) = decide_access(&mut tx, account_id, request.application_id).await? {
+            tx.commit().await?;
+            return Ok(AuthorizationDecision::Denied { account_id, denial });
+        }
+        if !live {
+            return Err(DependencyError::Other);
+        }
+        sqlx::query(
+            "DELETE FROM authorization_codes WHERE account_id = $1 \
+             AND clock_timestamp() - decided_at >= make_interval(secs => $2)",
+        )
+        .bind(account_id)
+        .bind(f64::from(AUTHORIZATION_CODE_SECS))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO authorization_codes (code_hash, account_id, application_id, session_id, \
+             callback, code_challenge, nonce) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(code_hash.as_slice())
+        .bind(account_id)
+        .bind(request.application_id)
+        .bind(session_id)
+        .bind(&request.callback)
+        .bind(request.code_challenge.as_slice())
+        .bind(request.nonce.as_deref())
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE sso_sessions SET last_used_at = clock_timestamp() WHERE id = $1")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(AuthorizationDecision::Granted)
+    }
+}

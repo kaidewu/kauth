@@ -1,0 +1,916 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Kauth management API",
+    "version": "0.1.0",
+    "description": "Account, group and application management and security event review. Every operation is for administrators, except the two on the session. A request that exceeds the time limit is answered 408, and a body declared larger than 16 KiB is answered 413; neither uses ErrorResponse."
+  },
+  "security": [{ "sessionCookie": [] }],
+  "paths": {
+    "/api/v1/session": {
+      "get": {
+        "operationId": "readSession",
+        "summary": "Read the account of the current session",
+        "responses": {
+          "200": {
+            "description": "The signed-in account.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/SessionResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "endSession",
+        "summary": "Sign out",
+        "description": "Ends the session and clears the cookie. It also succeeds without a session.",
+        "security": [{}, { "sessionCookie": [] }],
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }],
+        "responses": {
+          "204": { "description": "No session remains in this browser." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/audit-events": {
+      "get": {
+        "operationId": "listAuditEvents",
+        "summary": "List security events, newest first, in pages of 50",
+        "description": "Names are the current names, not those at the time of the event. Access events (application_access, token_exchange) can be frequent. Reading is not audited.",
+        "parameters": [
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "description": "An integer of 1 or greater: the next_before of the previous page.",
+            "schema": { "type": "integer" }
+          },
+          {
+            "name": "operation",
+            "in": "query",
+            "required": false,
+            "description": "Only events of this operation.",
+            "schema": { "$ref": "#/components/schemas/AuditOperation" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page. It may be empty.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AuditEventListResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts": {
+      "get": {
+        "operationId": "listAccounts",
+        "summary": "List all accounts, ordered by username",
+        "responses": {
+          "200": {
+            "description": "All accounts. Activation codes are never included.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountListResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "post": {
+        "operationId": "createAccount",
+        "summary": "Create a pending user and issue its first activation code",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CreateAccountRequest" } }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The account and its code. The code is not readable again.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountActivationResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/UsernameTaken" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/activation-code": {
+      "post": {
+        "operationId": "reissueActivationCode",
+        "summary": "Replace the activation code of a pending account",
+        "description": "Works for every pending account, including one waiting to enroll again after recovery.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account and its new code. The previous code stops working.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountActivationResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/AccountNotPending" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}": {
+      "patch": {
+        "operationId": "renameAccount",
+        "summary": "Change the username of an account",
+        "description": "The id, passkeys and sessions of the account do not change. The user signs in with the new name.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/RenameAccountRequest" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account, with the same id and the new username.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/UsernameTaken" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/disable": {
+      "post": {
+        "operationId": "disableAccount",
+        "summary": "Disable an account",
+        "description": "Ends all sessions of the account and stops its sign-in and enrollment. It cannot be undone through this API. Repeating it on a disabled account succeeds. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The disabled account.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/CannotDisableSelf" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/recover": {
+      "post": {
+        "operationId": "recoverAccount",
+        "summary": "Recover an active account whose passkeys are lost",
+        "description": "Verify the person's identity outside Kauth first, and do not send evidence of it. Deletes all passkeys of the account and ends all its sessions, returns it to pending and issues a one-time code for enrolling again. It cannot be undone. The own account is refused; the last administrator is recovered by the operator. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The pending account and its code. The code is not readable again.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountActivationResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/AccountNotRecoverable" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/sessions": {
+      "get": {
+        "operationId": "listAccountSessions",
+        "summary": "List the active sessions of an account, newest sign-in first",
+        "description": "Each id is a reference and not a credential. client is a hint reported by the browser. An account that is not active has no sessions. Reading does not extend a session.",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The active sessions.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountSessionListResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/sessions/{session_id}": {
+      "delete": {
+        "operationId": "revokeAccountSession",
+        "summary": "End one session of an account",
+        "description": "That browser must use its passkey again; other sessions stay. The id is a reference and not a credential. A session that is already ended or expired is answered 404. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "The session ended." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/groups": {
+      "get": {
+        "operationId": "listGroups",
+        "summary": "List all groups, ordered by name",
+        "responses": {
+          "200": {
+            "description": "All groups. A group may be empty.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/GroupListResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "post": {
+        "operationId": "createGroup",
+        "summary": "Create an empty group",
+        "description": "Membership of a group alone grants no access.",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CreateGroupRequest" } }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new group.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/GroupResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/GroupNameTaken" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/groups/{group_id}/members": {
+      "get": {
+        "operationId": "listGroupMembers",
+        "summary": "List the members of a group, ordered by username",
+        "description": "Members can be pending or disabled. Membership alone grants no access.",
+        "parameters": [{ "$ref": "#/components/parameters/GroupId" }],
+        "responses": {
+          "200": {
+            "description": "The members. A group may be empty.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/GroupMemberListResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/groups/{group_id}/members/{account_id}": {
+      "put": {
+        "operationId": "addGroupMember",
+        "summary": "Add an account to a group",
+        "description": "Any account can be a member, also a pending or disabled one. Membership alone grants no access. Repeating it for a member succeeds. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/GroupId" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "The account is a member." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "removeGroupMember",
+        "summary": "Remove an account from a group",
+        "description": "Repeating it, or removing an account that is not a member, succeeds. The group may become empty. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/GroupId" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "204": { "description": "The account is not a member." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/applications": {
+      "get": {
+        "operationId": "listApplications",
+        "summary": "List all applications, ordered by name",
+        "responses": {
+          "200": {
+            "description": "All applications. Client secrets are never included.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApplicationListResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "post": {
+        "operationId": "registerApplication",
+        "summary": "Register a confidential web application",
+        "description": "Each callback is compared byte for byte later, so it is stored as sent and never rewritten. It must be an https URL of at most 512 bytes, without '*', username, password or fragment, written in canonical form (lowercase scheme and host, no default port, no dot segments, and a path of at least '/'). http is always refused, also for localhost. Other ports, IP addresses and a query string are allowed. Name and callbacks cannot be changed later. Registration alone grants nobody access.",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/RegisterApplicationRequest" } }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The application and its client secret. The secret is not readable again.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApplicationRegistrationResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "409": { "$ref": "#/components/responses/ApplicationNameTaken" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/applications/{client_id}/groups": {
+      "get": {
+        "operationId": "listApplicationGroups",
+        "summary": "List the allowed groups of an application, ordered by name",
+        "description": "Only active members of at least one allowed group may enter. An empty list denies everyone, including Kauth administrators.",
+        "parameters": [{ "$ref": "#/components/parameters/ClientId" }],
+        "responses": {
+          "200": {
+            "description": "The allowed groups.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/GroupListResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/applications/{client_id}/groups/{group_id}": {
+      "put": {
+        "operationId": "addApplicationGroup",
+        "summary": "Allow a group on an application",
+        "description": "Only active members of at least one allowed group may enter; Kauth administrators get no exception. Repeating it for an allowed group succeeds. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/ClientId" },
+          { "$ref": "#/components/parameters/GroupId" }
+        ],
+        "responses": {
+          "204": { "description": "The group is allowed." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "removeApplicationGroup",
+        "summary": "Stop allowing a group on an application",
+        "description": "The removal applies to the next access decision. An empty list denies everyone, including Kauth administrators. Repeating it, or removing a group that is not allowed, succeeds. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/ClientId" },
+          { "$ref": "#/components/parameters/GroupId" }
+        ],
+        "responses": {
+          "204": { "description": "The group is not allowed." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "sessionCookie": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-kauth_session",
+        "description": "Set by passkey sign-in at /. Every operation is for administrators, except the two on the session."
+      }
+    },
+    "parameters": {
+      "Origin": {
+        "name": "Origin",
+        "in": "header",
+        "required": true,
+        "description": "Exactly the public origin of this Kauth instance.",
+        "schema": { "type": "string", "format": "uri" }
+      },
+      "ClientId": {
+        "name": "client_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "GroupId": {
+        "name": "group_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      }
+    },
+    "responses": {
+      "InvalidRequest": {
+        "description": "Query string or parameter, content type, body, field, username, group or application name, callback, or account, session, group or client id is invalid.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["invalid_request"] } }
+        } } }
+      },
+      "Unauthenticated": {
+        "description": "No session, or it expired or ended.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["unauthenticated"] } }
+        } } }
+      },
+      "Forbidden": {
+        "description": "The account is not an administrator, was disabled or demoted while the request ran, or a mutation has a missing or foreign Origin.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["forbidden"] } }
+        } } }
+      },
+      "NotFound": {
+        "description": "No account, group or application has this id, or the account has no active session with the session id.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["not_found"] } }
+        } } }
+      },
+      "UsernameTaken": {
+        "description": "An account already has this username.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["username_taken"] } }
+        } } }
+      },
+      "AccountNotPending": {
+        "description": "The account is active or disabled.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["account_not_pending"] } }
+        } } }
+      },
+      "CannotDisableSelf": {
+        "description": "An administrator cannot disable their own account.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["cannot_disable_self"] } }
+        } } }
+      },
+      "AccountNotRecoverable": {
+        "description": "The account is the administrator's own, or is not active.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["account_not_recoverable"] } }
+        } } }
+      },
+      "GroupNameTaken": {
+        "description": "A group already has this name.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["group_name_taken"] } }
+        } } }
+      },
+      "ApplicationNameTaken": {
+        "description": "An application already has this name.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["application_name_taken"] } }
+        } } }
+      },
+      "Internal": {
+        "description": "Unexpected failure.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["internal"] } }
+        } } }
+      },
+      "Unavailable": {
+        "description": "PostgreSQL is down or startup is incomplete.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["unavailable"] } }
+        } } }
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_request", "unauthenticated", "forbidden", "not_found",
+              "username_taken", "account_not_pending", "cannot_disable_self",
+              "account_not_recoverable", "group_name_taken", "application_name_taken",
+              "internal", "unavailable"
+            ]
+          }
+        }
+      },
+      "SessionResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["username", "is_administrator"],
+        "properties": {
+          "username": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$", "examples": ["test-admin"] },
+          "is_administrator": { "type": "boolean" }
+        }
+      },
+      "AuditOperation": {
+        "type": "string",
+        "enum": [
+          "administrator_bootstrap", "enrollment_code_issue", "enrollment_code_verify",
+          "enrollment_complete", "sign_in", "session_end", "account_create", "account_rename",
+          "account_disable", "passkey_add", "passkey_remove", "session_revoke", "account_recover",
+          "group_create", "group_member_add", "group_member_remove", "application_register",
+          "application_group_add", "application_group_remove", "application_access",
+          "token_exchange"
+        ]
+      },
+      "AuditEventResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id", "occurred_at", "operation", "outcome", "reason", "actor_kind", "actor_id",
+          "actor_username", "target_account_id", "target_username", "group_id", "group_name",
+          "application_id", "application_name", "passkey_id", "session_id"
+        ],
+        "properties": {
+          "id": { "type": "integer", "description": "The page cursor." },
+          "occurred_at": { "type": "string", "format": "date-time" },
+          "operation": { "$ref": "#/components/schemas/AuditOperation" },
+          "outcome": { "type": "string", "enum": ["success", "denied"] },
+          "reason": { "type": ["string", "null"], "description": "A fixed code; null for a success." },
+          "actor_kind": { "type": "string", "enum": ["operator", "unauthenticated", "account"] },
+          "actor_id": { "type": ["string", "null"], "format": "uuid" },
+          "actor_username": { "type": ["string", "null"] },
+          "target_account_id": { "type": ["string", "null"], "format": "uuid" },
+          "target_username": { "type": ["string", "null"] },
+          "group_id": { "type": ["string", "null"], "format": "uuid" },
+          "group_name": { "type": ["string", "null"] },
+          "application_id": { "type": ["string", "null"], "format": "uuid" },
+          "application_name": { "type": ["string", "null"] },
+          "passkey_id": { "type": ["string", "null"], "format": "uuid", "description": "A reference, not a credential." },
+          "session_id": { "type": ["string", "null"], "format": "uuid", "description": "A reference, not a credential." }
+        }
+      },
+      "AuditEventListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["events", "next_before"],
+        "properties": {
+          "events": { "type": "array", "items": { "$ref": "#/components/schemas/AuditEventResponse" } },
+          "next_before": { "type": ["integer", "null"], "description": "Null on the last page." }
+        }
+      },
+      "CreateAccountRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["username"],
+        "properties": {
+          "username": {
+            "type": "string",
+            "description": "Surrounding whitespace is trimmed and ASCII letters are lowercased. The result must be 3 to 64 characters of a-z, 0-9, '.', '_' or '-', starting with a letter or digit, and unused.",
+            "examples": ["test-member"]
+          }
+        }
+      },
+      "RenameAccountRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["username"],
+        "properties": {
+          "username": {
+            "type": "string",
+            "description": "Normalized and validated as in CreateAccountRequest, and not used by another account.",
+            "examples": ["test-renamed"]
+          }
+        }
+      },
+      "AccountResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "username", "status", "is_administrator"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid", "examples": ["00000000-0000-0000-0000-000000000002"] },
+          "username": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$", "examples": ["test-member"] },
+          "status": { "type": "string", "enum": ["pending", "active", "disabled"] },
+          "is_administrator": { "type": "boolean" }
+        }
+      },
+      "AccountListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["accounts"],
+        "properties": {
+          "accounts": { "type": "array", "items": { "$ref": "#/components/schemas/AccountResponse" } }
+        }
+      },
+      "ActivationCodeResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "expires_in_seconds"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Single use. The user enters it at /enroll with the username.",
+            "pattern": "^[0-9A-HJKMNP-TV-Z]{4}(-[0-9A-HJKMNP-TV-Z]{4}){3}$",
+            "examples": ["0123-4567-89AB-CDEF"]
+          },
+          "expires_in_seconds": { "type": "integer", "examples": [600] }
+        }
+      },
+      "AccountActivationResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["account", "activation"],
+        "properties": {
+          "account": { "$ref": "#/components/schemas/AccountResponse" },
+          "activation": { "$ref": "#/components/schemas/ActivationCodeResponse" }
+        }
+      },
+      "AccountSessionResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "client", "signed_in_at", "last_used_at", "current"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "A reference to the session, not a credential.",
+            "examples": ["00000000-0000-0000-0000-000000000003"]
+          },
+          "client": {
+            "type": "string",
+            "description": "A hint reported by the browser at sign-in, or \"Unknown browser\".",
+            "examples": ["Chrome on Android"]
+          },
+          "signed_in_at": { "type": "string", "format": "date-time" },
+          "last_used_at": { "type": "string", "format": "date-time" },
+          "current": {
+            "type": "boolean",
+            "description": "True for the session making the request."
+          }
+        }
+      },
+      "AccountSessionListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["sessions"],
+        "properties": {
+          "sessions": { "type": "array", "items": { "$ref": "#/components/schemas/AccountSessionResponse" } }
+        }
+      },
+      "CreateGroupRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Normalized and validated as a username in CreateAccountRequest, and not used by another group.",
+            "examples": ["test-group"]
+          }
+        }
+      },
+      "GroupResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name"],
+        "properties": {
+          "id": { "type": "string", "format": "uuid", "examples": ["00000000-0000-0000-0000-000000000004"] },
+          "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$", "examples": ["test-group"] }
+        }
+      },
+      "GroupListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["groups"],
+        "properties": {
+          "groups": { "type": "array", "items": { "$ref": "#/components/schemas/GroupResponse" } }
+        }
+      },
+      "GroupMemberListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["members"],
+        "properties": {
+          "members": { "type": "array", "items": { "$ref": "#/components/schemas/AccountResponse" } }
+        }
+      },
+      "RegisterApplicationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "callbacks"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Normalized and validated as a username in CreateAccountRequest, and not used by another application.",
+            "examples": ["test-wiki"]
+          },
+          "callbacks": {
+            "type": "array",
+            "description": "1 to 10 distinct HTTPS callbacks, each at most 512 bytes, following the rule of the operation.",
+            "items": { "type": "string", "format": "uri" },
+            "examples": [["https://app-one.kauth.test/callback"]]
+          }
+        }
+      },
+      "ApplicationResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["client_id", "name", "callbacks"],
+        "properties": {
+          "client_id": { "type": "string", "format": "uuid", "examples": ["00000000-0000-0000-0000-000000000005"] },
+          "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$", "examples": ["test-wiki"] },
+          "callbacks": {
+            "type": "array",
+            "items": { "type": "string", "format": "uri" },
+            "examples": [["https://app-one.kauth.test/callback"]]
+          }
+        }
+      },
+      "ApplicationListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["applications"],
+        "properties": {
+          "applications": { "type": "array", "items": { "$ref": "#/components/schemas/ApplicationResponse" } }
+        }
+      },
+      "ApplicationRegistrationResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["application", "client_secret"],
+        "properties": {
+          "application": { "$ref": "#/components/schemas/ApplicationResponse" },
+          "client_secret": {
+            "type": "string",
+            "description": "Returned once and never readable again. For the application's backend only, never for browser code.",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    }
+  }
+}

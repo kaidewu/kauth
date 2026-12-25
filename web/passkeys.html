@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Passkeys - Kauth</title>
+    <link rel="stylesheet" href="/src/page.css" />
+    <link rel="stylesheet" href="/src/shell.css" />
+    <script type="module" src="/src/scheme.ts"></script>
+    <script type="module" src="/src/passkeys.ts"></script>
+  </head>
+  <body class="shell plain">
+    <header class="side">
+      <span class="word">Kauth</span>
+      <button id="scheme" class="icon" type="button"></button>
+    </header>
+    <main>
+      <div class="stack">
+        <h1>Passkeys</h1>
+        <noscript><p>This page needs JavaScript.</p></noscript>
+        <p id="status" role="status" tabindex="-1"></p>
+        <div id="management" hidden>
+          <fieldset id="actions" class="stack" disabled>
+            <p id="only-passkey" class="muted" hidden>
+              This is your only passkey. Add another before removing it.
+            </p>
+            <ul id="passkeys" class="lines"></ul>
+            <div><button id="add-passkey" class="primary" type="button">Add a passkey</button></div>
+            <div id="create-panel" class="reading" hidden>
+              <p>Create the new passkey on this device or another one. You have five minutes.</p>
+              <div class="pair">
+                <button id="create-passkey" class="primary" type="button">Create passkey</button>
+                <button id="create-cancel" type="button">Cancel</button>
+              </div>
+            </div>
+          </fieldset>
+        </div>
+        <div class="title">
+          <p><a href="/">Back to your account</a></p>
+          <button id="sign-out" type="button" disabled>Sign out</button>
+        </div>
+      </div>
+      <dialog id="remove-dialog" aria-labelledby="remove-title" aria-describedby="remove-note">
+        <h2 id="remove-title">Remove this passkey?</h2>
+        <p id="remove-note">
+          Added <span id="remove-added"></span>. You confirm with another passkey and your other
+          sessions end. It stays in the device's own passkey list until you delete it there.
+        </p>
+        <form id="remove-passkey" method="post">
+          <div class="pair">
+            <button id="remove-cancel" type="button" autofocus>Cancel</button>
+            <button class="danger" type="submit">Remove passkey</button>
+          </div>
+        </form>
+      </dialog>
+    </main>
+  </body>
+</html>

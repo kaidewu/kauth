@@ -1,0 +1,24 @@
+Kauth is starting at {{ trimSuffix "/" .Values.publicUrl }}
+{{ if .Values.initialAdmin.username }}
+Create your passkey as the first administrator:
+
+  1. Read the one-time code:
+
+     kubectl -n {{ .Release.Namespace }} get secret kauth-initial-admin -o jsonpath='{.data.code}' | base64 -d; echo
+
+  2. Open {{ trimSuffix "/" .Values.publicUrl }}/enroll and enter the username "{{ .Values.initialAdmin.username }}" and the code.
+
+The code works once, within 24 hours of the last start of Kauth. To renew it:
+
+     kubectl -n {{ .Release.Namespace }} rollout restart deployment/kauth
+
+If Kauth already has an administrator, the code does nothing.
+{{- else }}
+Create the first administrator. Type the username when the command waits for it:
+
+     kubectl -n {{ .Release.Namespace }} exec -i deploy/kauth -c kauth -- /app/kauth bootstrap-admin
+{{- end }}
+{{- if not .Values.database.existingSecret }}
+
+Nothing backs up the PostgreSQL that this chart runs.
+{{- end }}

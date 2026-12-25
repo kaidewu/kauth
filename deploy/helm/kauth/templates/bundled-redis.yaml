@@ -1,0 +1,122 @@
+{{- if not .Values.redis.existingSecret }}
+{{- $name := "kauth-redis" }}
+{{- $id := list . $name }}
+{{- $old := (lookup "v1" "Secret" .Release.Namespace $name).data | default dict }}
+{{- $password := $old.password | default "" | b64dec | default (randAlphaNum 48) }}
+{{- /* Losing every key on a restart is safe: Kauth keeps only short-lived challenges here. */ -}}
+{{- $conf := list
+  "port 0"
+  "tls-port 6379"
+  "tls-cert-file /tls/tls.crt"
+  "tls-key-file /tls/tls.key"
+  "tls-auth-clients no"
+  "save \"\""
+  "appendonly no"
+  "maxmemory 128mb"
+  "maxmemory-policy noeviction"
+  "user default off"
+  (printf "user kauth on #%s ~kauth:* +@all -@admin -@dangerous" (sha256sum $password)) | join "\n" }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kauth.bundledLabels" $id | nindent 4 }}
+type: Opaque
+data:
+  password: {{ $password | b64enc }}
+  redis.conf: {{ printf "%s\n" $conf | b64enc }}
+  url: {{ printf "rediss://kauth:%s@%s.%s.svc:6379/0" $password $name .Release.Namespace | b64enc }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kauth.bundledLabels" $id | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "kauth.bundledSelectorLabels" $id | nindent 4 }}
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: redis
+      protocol: TCP
+---
+{{ include "kauth.bundledNetworkPolicy" (list . $name 6379) }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "kauth.bundledLabels" $id | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "kauth.bundledSelectorLabels" $id | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kauth.bundledLabels" $id | nindent 8 }}
+      annotations:
+        checksum/config: {{ sha256sum $conf }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: {{ .Values.redis.bundled.image | quote }}
+          args: ["redis-server", "/etc/redis/redis.conf"]
+          ports:
+            - name: redis
+              containerPort: 6379
+              protocol: TCP
+          securityContext:
+            readOnlyRootFilesystem: true
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe:
+            # The default user is off, so an unauthenticated PING would fail.
+            tcpSocket:
+              port: redis
+            periodSeconds: 5
+          resources:
+            {{- toYaml .Values.redis.bundled.resources | nindent 12 }}
+          volumeMounts:
+            - name: config
+              mountPath: /etc/redis
+              readOnly: true
+            - name: tls
+              mountPath: /tls
+              readOnly: true
+      volumes:
+        - name: config
+          secret:
+            secretName: {{ $name }}
+            defaultMode: 0440
+            items:
+              - key: redis.conf
+                path: redis.conf
+        - name: tls
+          secret:
+            secretName: kauth-bundled-tls
+            defaultMode: 0440
+            items:
+              - key: redis.crt
+                path: tls.crt
+              - key: redis.key
+                path: tls.key
+{{- end }}

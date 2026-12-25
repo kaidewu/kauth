@@ -1,0 +1,108 @@
+/* Security events: one mark for each, the denied ones stand tall. */
+.trace {
+  position: relative;
+  block-size: 8.5rem;
+  border-block-end: 1px solid var(--line);
+}
+
+.trace::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  block-size: 6px;
+  background: repeating-linear-gradient(90deg, var(--line) 0 1px, transparent 1px 2.5%);
+  opacity: 0.6;
+}
+
+.trace i {
+  position: absolute;
+  inset: auto auto 0 var(--x);
+  inline-size: 2px;
+  block-size: 36%;
+  margin-inline-start: -1px;
+  background: var(--accent);
+}
+
+.trace i::before {
+  content: "";
+  position: absolute;
+  inset: -4px auto auto -3px;
+  inline-size: 8px;
+  block-size: 8px;
+  border-radius: 50%;
+  background: inherit;
+}
+
+.trace i.denied {
+  block-size: 82%;
+  background: var(--alarm);
+}
+
+.scale {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  max-inline-size: none;
+  padding-block: 0.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.trail li {
+  display: grid;
+  gap: 0 1.25rem;
+  padding-block: 0.75rem;
+  border-block-start: 1px solid var(--hair);
+}
+
+.trail strong,
+.parties {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 0.75rem;
+}
+
+.trail strong {
+  font-weight: 500;
+}
+
+.trail strong span {
+  font-weight: 400;
+}
+
+.trail strong .denied {
+  color: var(--alarm);
+  font-weight: 500;
+}
+
+.trail :is(time, .parties) {
+  color: var(--muted);
+}
+
+@container (width >= 40rem) {
+  .field:has(> #operation) {
+    max-inline-size: 20rem;
+  }
+}
+
+@container (width >= 54rem) {
+  .trail li {
+    grid-template-columns: 13.5rem minmax(0, 1.2fr) minmax(0, 1.5fr) minmax(0, 0.9fr) minmax(0, 1.1fr);
+  }
+
+  .trail strong,
+  .parties {
+    display: grid;
+    grid-column: span 2;
+    grid-template-columns: subgrid;
+    column-gap: inherit;
+  }
+
+  .parties span:first-child {
+    grid-row: 1 / span 9;
+  }
+
+  .parties span + span {
+    grid-column: 2;
+  }
+}

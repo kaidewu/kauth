@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Access denied - Kauth</title>
+    <link rel="stylesheet" href="/src/page.css" />
+    <link rel="stylesheet" href="/src/entry.css" />
+    <script type="module" src="/src/denied.ts"></script>
+    <script type="module" src="/src/scheme.ts"></script>
+    <script type="module" src="/src/scene.ts"></script>
+  </head>
+  <body class="entry">
+    <span class="word">Kauth</span>
+    <button id="scheme" class="icon" type="button"></button>
+    <main>
+      <h1>Access denied</h1>
+      <p>You do not have access to this application.</p>
+      <p>Ask your administrator if you need it.</p>
+      <noscript><p>This page needs JavaScript to return to the application.</p></noscript>
+      <p id="return-line" hidden><a id="return">Return to the application</a></p>
+      <p><a href="/">Use another account</a></p>
+    </main>
+    <canvas id="scene" aria-hidden="true"></canvas>
+  </body>
+</html>

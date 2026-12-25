@@ -1,0 +1,80 @@
+use serde::Serialize;
+
+use crate::domain::{PublicOrigin, SigningKey};
+
+#[derive(Debug, Serialize)]
+pub struct DiscoveryResponse {
+    issuer: String,
+    authorization_endpoint: String,
+    token_endpoint: String,
+    jwks_uri: String,
+    scopes_supported: [&'static str; 1],
+    response_types_supported: [&'static str; 1],
+    response_modes_supported: [&'static str; 1],
+    grant_types_supported: [&'static str; 1],
+    subject_types_supported: [&'static str; 1],
+    id_token_signing_alg_values_supported: [&'static str; 1],
+    token_endpoint_auth_methods_supported: [&'static str; 1],
+    code_challenge_methods_supported: [&'static str; 1],
+    request_uri_parameter_supported: bool,
+    authorization_response_iss_parameter_supported: bool,
+}
+
+impl DiscoveryResponse {
+    pub fn new(origin: &PublicOrigin) -> Self {
+        let issuer = origin.issuer();
+        Self {
+            issuer: issuer.to_owned(),
+            authorization_endpoint: format!("{issuer}/oidc/authorize"),
+            token_endpoint: format!("{issuer}/oidc/token"),
+            jwks_uri: format!("{issuer}/oidc/jwks"),
+            scopes_supported: ["openid"],
+            response_types_supported: ["code"],
+            response_modes_supported: ["query"],
+            grant_types_supported: ["authorization_code"],
+            subject_types_supported: ["public"],
+            id_token_signing_alg_values_supported: ["RS256"],
+            token_endpoint_auth_methods_supported: ["client_secret_basic"],
+            code_challenge_methods_supported: ["S256"],
+            request_uri_parameter_supported: false,
+            authorization_response_iss_parameter_supported: true,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct JwkResponse {
+    kty: &'static str,
+    #[serde(rename = "use")]
+    key_use: &'static str,
+    alg: &'static str,
+    kid: String,
+    n: String,
+    e: String,
+}
+
+impl JwkResponse {
+    pub fn new(key: &SigningKey) -> Self {
+        Self {
+            kty: "RSA",
+            key_use: "sig",
+            alg: "RS256",
+            kid: key.kid().to_owned(),
+            n: key.modulus().to_owned(),
+            e: key.exponent().to_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct JwkSetResponse {
+    keys: [JwkResponse; 1],
+}
+
+impl JwkSetResponse {
+    pub fn new(key: &SigningKey) -> Self {
+        Self {
+            keys: [JwkResponse::new(key)],
+        }
+    }
+}

@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Security events - Kauth</title>
+    <link rel="stylesheet" href="/src/page.css" />
+    <link rel="stylesheet" href="/src/shell.css" />
+    <link rel="stylesheet" href="/src/trace.css" />
+    <script type="module" src="/src/scheme.ts"></script>
+    <script type="module" src="/src/nav.ts"></script>
+    <script type="module" src="/src/audit.ts"></script>
+  </head>
+  <body class="shell">
+    <header class="side">
+      <span class="word">Kauth</span>
+      <nav class="index" aria-label="Console">
+        <a href="/console">Accounts</a>
+        <a href="/applications">Applications</a>
+        <a href="/groups">Groups</a>
+        <a href="/audit" aria-current="page">Security events</a>
+      </nav>
+      <div class="who">
+        <p id="identity" class="me" hidden>
+          <span class="quiet">Signed in as</span> <span id="signed-in-user"></span>
+        </p>
+        <a class="link" href="/passkeys">Passkeys</a>
+        <button id="sign-out" class="link" type="button" disabled>Sign out</button>
+      </div>
+      <button id="scheme" class="icon" type="button"></button>
+    </header>
+    <main>
+      <div class="head">
+        <h1>Security events</h1>
+        <p id="status" role="status" tabindex="-1"></p>
+      </div>
+      <noscript><p>This page needs JavaScript.</p></noscript>
+      <section id="timeline" aria-labelledby="timeline-title" hidden>
+        <h2 id="timeline-title" class="quiet">Timeline</h2>
+        <div id="trace" class="trace" aria-hidden="true"></div>
+        <p class="scale"><time id="trace-from"></time> <time id="trace-to"></time></p>
+        <p id="trace-count"></p>
+      </section>
+      <div class="field">
+        <label for="operation">Operation</label>
+        <select id="operation" autocomplete="off" disabled>
+          <option value="">All events</option>
+        </select>
+      </div>
+      <ol id="events" class="trail"></ol>
+      <div><button id="older" type="button" hidden>Load older events</button></div>
+    </main>
+  </body>
+</html>
