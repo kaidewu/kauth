@@ -44,13 +44,13 @@ invalidates all of them.
    ```
 
 2. Write `values.yaml`. The two labels at the end must match the Pods of your ingress controller: this
-   example is for ingress-nginx. The chart takes the image by digest, which each release build prints.
+   example is for ingress-nginx. Without `image.digest`, the chart runs the tag of its `appVersion`; set the digest, which each
+   release build prints, to pin an exact image.
 
    ```yaml
    publicUrl: https://auth.example.com
    image:
      repository: ghcr.io/kaidewu/kauth
-     digest: sha256:<digest of the release>
    ingress:
      className: nginx
      tls:

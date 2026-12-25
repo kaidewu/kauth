@@ -34,5 +34,5 @@ jobs:
         run: |
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE:$VERSION"
-          # The Helm chart deploys by digest (image.repository and image.digest).
+          # The Helm chart runs the appVersion tag; image.digest pins this exact image.
           docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$VERSION" | tee -a "$GITHUB_STEP_SUMMARY"

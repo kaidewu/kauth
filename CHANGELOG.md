@@ -10,7 +10,13 @@ Add every notable change under `Unreleased`. To release, rename that section to
 `scripts/check.sh --full`, commit, and push the tag `vX.Y.Z`. The image is not built when any version
 disagrees. The workflow runs no tests.
 
+A change to the chart alone raises only `version` in `Chart.yaml`: no new application version and no tag.
+
 ## [Unreleased]
+
+### Changed
+
+- Chart 0.1.1 no longer requires `image.digest`. Without it, the image tag is the chart's `appVersion`.
 
 ## [0.1.0] - 2026-12-25
 

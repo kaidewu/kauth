@@ -1,7 +1,7 @@
 publicUrl: ""
 
 image:
-  repository: ""
+  repository: "ghcr.io/kaidewu/kauth"
   digest: ""
   pullPolicy: IfNotPresent
 

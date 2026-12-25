@@ -55,6 +55,9 @@ deny "postgres or redis DSN" '(postgres(ql)?|rediss?)://'
 deny "noTLSVerify" 'noTLSVerify'
 deny "canary value" '[Cc][Aa][Nn][Aa][Rr][Yy]'
 need "digest image" 'image: "[^"@ ]+@sha256:[a-f0-9]{64}"'
+helm template kauth "$chart" -f "$work/values.yaml" --set image.digest= >"$work/tag.yaml" || fail "helm template without digest"
+version="$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' "$chart/Chart.yaml")"
+grep -qF "image: \"registry.example.invalid/kauth:$version\"" "$work/tag.yaml" || fail "appVersion tag without digest"
 need "replicas 1" '^  replicas: 1$'
 need "Recreate" '^    type: Recreate$'
 need "runAsNonRoot" '^        runAsNonRoot: true$'

@@ -11,10 +11,10 @@
     "image": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["repository", "digest"],
+      "required": ["repository"],
       "properties": {
         "repository": { "type": "string", "minLength": 1 },
-        "digest": { "type": "string", "pattern": "^sha256:[a-f0-9]{64}$" },
+        "digest": { "type": "string", "pattern": "^(sha256:[a-f0-9]{64})?$" },
         "pullPolicy": { "type": "string", "enum": ["IfNotPresent", "Always", "Never"] }
       }
     },
