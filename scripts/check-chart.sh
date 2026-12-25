@@ -58,6 +58,12 @@ need "digest image" 'image: "[^"@ ]+@sha256:[a-f0-9]{64}"'
 helm template kauth "$chart" -f "$work/values.yaml" --set image.digest= >"$work/tag.yaml" || fail "helm template without digest"
 version="$(sed -n 's/^appVersion: "\(.*\)"$/\1/p' "$chart/Chart.yaml")"
 grep -qF "image: \"registry.example.invalid/kauth:$version\"" "$work/tag.yaml" || fail "appVersion tag without digest"
+helm template kauth "$chart" -f "$work/values.yaml" --set ingress.enabled=false --set ingress.className= \
+  --set ingress.tls.secretName= >"$work/no-ingress.yaml" || fail "helm template without ingress"
+! grep -q '^kind: Ingress$' "$work/no-ingress.yaml" || fail "Ingress rendered when disabled"
+if helm template kauth "$chart" -f "$work/values.yaml" --set ingress.className= >/dev/null 2>&1; then
+  fail "schema accepted an enabled ingress without class"
+fi
 need "replicas 1" '^  replicas: 1$'
 need "Recreate" '^    type: Recreate$'
 need "runAsNonRoot" '^        runAsNonRoot: true$'

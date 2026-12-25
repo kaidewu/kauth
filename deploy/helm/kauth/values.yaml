@@ -48,7 +48,10 @@ dependencyTls:
     name: ""
     key: ca.crt
 
+# Disable when something inside the cluster, such as a tunnel, calls the Service directly. networkPolicy
+# then names the Pods of that caller.
 ingress:
+  enabled: true
   className: ""
   tls:
     secretName: ""

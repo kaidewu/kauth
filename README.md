@@ -88,7 +88,9 @@ kubectl -n kauth exec deploy/kauth -c kauth -- /app/kauth recover-admin
 ```
 
 Before you expose it to the internet, add a rate limit in front of `/api/v1/sign-in/`,
-`/api/v1/enrollment/` and `/oidc/authorize`. Kauth has none of its own. Traffic from the ingress
+`/api/v1/enrollment/` and `/oidc/authorize`. Kauth has none of its own.
+With a tunnel inside the cluster instead of an ingress controller, set `ingress.enabled: false` and put
+the Pods of the tunnel in `networkPolicy`. Traffic from the ingress
 controller to Kauth is plain HTTP inside the cluster.
 
 ## PostgreSQL and Redis

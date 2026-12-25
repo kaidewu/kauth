@@ -17,6 +17,7 @@ A change to the chart alone raises only `version` in `Chart.yaml`: no new applic
 ### Changed
 
 - Chart 0.1.1 no longer requires `image.digest`. Without it, the image tag is the chart's `appVersion`.
+- Chart 0.1.2 adds `ingress.enabled`. Set it to `false` to install without an `Ingress`.
 
 ## [0.1.0] - 2026-12-25
 

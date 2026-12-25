@@ -90,18 +90,26 @@
     "ingress": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["className", "tls"],
+      "required": ["enabled"],
       "properties": {
-        "className": { "type": "string", "minLength": 1 },
+        "enabled": { "type": "boolean" },
+        "className": { "type": "string" },
         "tls": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["secretName"],
           "properties": {
-            "secretName": { "type": "string", "minLength": 1 }
+            "secretName": { "type": "string" }
           }
         },
         "annotations": { "type": "object", "additionalProperties": { "type": "string" } }
+      },
+      "if": { "properties": { "enabled": { "const": true } } },
+      "then": {
+        "required": ["className", "tls"],
+        "properties": {
+          "className": { "minLength": 1 },
+          "tls": { "required": ["secretName"], "properties": { "secretName": { "minLength": 1 } } }
+        }
       }
     },
     "networkPolicy": {
