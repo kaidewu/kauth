@@ -514,7 +514,7 @@ async fn sessions_migration_keeps_existing_audit_rows() {
     .await;
     let store = database.store().await;
     store.migrate().await.expect("migrate");
-    assert_eq!(store.applied_migrations().await.expect("count"), 14);
+    assert_eq!(store.applied_migrations().await.expect("count"), 18);
     assert_eq!(count(&mut raw, "audit_events").await, 1);
     let unnamed = sqlx::query(
         "INSERT INTO audit_events (operation, outcome, actor_kind) \

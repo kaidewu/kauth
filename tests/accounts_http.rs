@@ -10,7 +10,7 @@ use common::contract::{Call, DOCUMENT, Exercised, JSON, conforms, documented, re
 use common::http::{
     ORIGIN, RP_ID, assert_not_in_audit_api, post, redis_store, redis_url, router, router_for, text,
 };
-use common::{TestDatabase, audit_rows, revoke_audit_rows};
+use common::{TestDatabase, audit_rows, captured_log, revoke_audit_rows};
 use kauth::domain::{BrowserToken, EnrollmentCode, TokenPurpose, Username};
 use kauth::storage::SharedDependencies;
 use serde_json::{Value, json};
@@ -23,6 +23,8 @@ const REISSUE: &str = "/api/v1/accounts/{account_id}/activation-code";
 const ACCOUNT: &str = "/api/v1/accounts/{account_id}";
 const DISABLE: &str = "/api/v1/accounts/{account_id}/disable";
 const RECOVER: &str = "/api/v1/accounts/{account_id}/recover";
+const ADMINISTRATOR: &str = "/api/v1/accounts/{account_id}/administrator";
+const EMAIL: &str = "/api/v1/accounts/{account_id}/email";
 const SESSIONS: &str = "/api/v1/accounts/{account_id}/sessions";
 const SESSION: &str = "/api/v1/accounts/{account_id}/sessions/{session_id}";
 
@@ -59,6 +61,23 @@ impl Call {
     fn recover(cookie: &str, id: Uuid) -> Self {
         let uri = RECOVER.replace("{account_id}", &id.to_string());
         Self::new(Method::POST, RECOVER, uri, cookie)
+    }
+
+    /// `PUT` gives the role and `DELETE` removes it.
+    fn role(method: Method, cookie: &str, id: Uuid) -> Self {
+        let uri = ADMINISTRATOR.replace("{account_id}", &id.to_string());
+        Self::new(method, ADMINISTRATOR, uri, cookie)
+    }
+
+    fn email(cookie: &str, id: Uuid, email: &str) -> Self {
+        let uri = EMAIL.replace("{account_id}", &id.to_string());
+        let call = Self::new(Method::PUT, EMAIL, uri, cookie);
+        call.body(&json!({ "email": email }).to_string())
+    }
+
+    fn remove_email(cookie: &str, id: Uuid) -> Self {
+        let uri = EMAIL.replace("{account_id}", &id.to_string());
+        Self::new(Method::DELETE, EMAIL, uri, cookie)
     }
 
     fn sessions(cookie: &str, id: Uuid) -> Self {
@@ -375,6 +394,71 @@ fn change_denials(
     cases
 }
 
+/// The same for the email.
+fn email_denials(
+    admin: &str,
+    member: &str,
+    target: Uuid,
+) -> Vec<(&'static str, Call, u16, &'static str)> {
+    let address = "test-other@example.com";
+    let set = || Call::email(admin, target, address);
+    let remove = || Call::remove_email(admin, target);
+    let query = |call: Call| {
+        let uri = format!("{}?canary=1", call.uri);
+        call.uri(&uri)
+    };
+    let bad_id = "/api/v1/accounts/canary/email";
+    let extra = r#"{"email":"test-other@example.com","is_administrator":true}"#;
+    let mut cases = vec![
+        ("email query", query(set()), 400, "invalid_request"),
+        ("remove query", query(remove()), 400, "invalid_request"),
+        ("email JSON", set().body("{"), 400, "invalid_request"),
+        (
+            "email content type",
+            set().content_type("text/plain"),
+            400,
+            "invalid_request",
+        ),
+        ("email no field", set().body("{}"), 400, "invalid_request"),
+        (
+            "email null",
+            set().body(r#"{"email":null}"#),
+            400,
+            "invalid_request",
+        ),
+        ("email extra", set().body(extra), 400, "invalid_request"),
+        (
+            "bad email",
+            Call::email(admin, target, "a@b"),
+            400,
+            "invalid_request",
+        ),
+        ("email bad id", set().uri(bad_id), 400, "invalid_request"),
+        (
+            "remove bad id",
+            remove().uri(bad_id),
+            400,
+            "invalid_request",
+        ),
+    ];
+    for call in [set(), remove()] {
+        cases.push((
+            "anonymous",
+            call.clone().anonymous(),
+            401,
+            "unauthenticated",
+        ));
+        cases.push(("no origin", call.clone().origin(None), 403, "forbidden"));
+        let foreign = Some("https://sub.auth.kauth.test");
+        cases.push(("foreign origin", call.origin(foreign), 403, "forbidden"));
+    }
+    let by_member = Call::email(member, target, address);
+    cases.push(("email by member", by_member, 403, "forbidden"));
+    let by_member = Call::remove_email(member, target);
+    cases.push(("remove by member", by_member, 403, "forbidden"));
+    cases
+}
+
 /// The same for recovery.
 fn recovery_denials(
     admin: &str,
@@ -413,6 +497,31 @@ fn recovery_denials(
         ),
         ("recover foreign origin", foreign, 403, "forbidden"),
     ]
+}
+
+/// The same for giving and removing the administrator role.
+fn role_denials(
+    admin: &str,
+    member: &str,
+    target: Uuid,
+) -> Vec<(&'static str, Call, u16, &'static str)> {
+    let mut cases = Vec::new();
+    for method in [Method::PUT, Method::DELETE] {
+        let role = || Call::role(method.clone(), admin, target);
+        let query = format!("{}?canary=1", role().uri);
+        let bad_id = role().uri("/api/v1/accounts/canary/administrator");
+        let foreign = role().origin(Some("https://sub.auth.kauth.test"));
+        let by_member = Call::role(method.clone(), member, target);
+        cases.extend([
+            ("role query", role().uri(&query), 400, "invalid_request"),
+            ("role bad id", bad_id, 400, "invalid_request"),
+            ("role anonymous", role().anonymous(), 401, "unauthenticated"),
+            ("role by member", by_member, 403, "forbidden"),
+            ("role without origin", role().origin(None), 403, "forbidden"),
+            ("role foreign origin", foreign, 403, "forbidden"),
+        ]);
+    }
+    cases
 }
 
 /// The same for the session list and revocation.
@@ -615,6 +724,74 @@ async fn every_documented_response_is_exercised_and_matches() {
     ] {
         conforms(&router, &mut seen, name, call, status, Some(error)).await;
     }
+    let promoted = fixture.account("test-promoted", "active", false).await;
+    let theirs = fixture.session(promoted).await;
+    for (method, administrator, allowed) in [
+        (Method::PUT, true, ok),
+        (Method::DELETE, false, StatusCode::FORBIDDEN),
+    ] {
+        for (name, target, status, error) in [
+            ("role unknown", Uuid::nil(), missing, "not_found"),
+            ("role disabled", retired, conflict, "account_not_active"),
+        ] {
+            let call = Call::role(method.clone(), &admin, target);
+            conforms(&router, &mut seen, name, call, status, Some(error)).await;
+        }
+        let call = Call::role(method, &admin, promoted).body("canary");
+        let changed = conforms(&router, &mut seen, "role", call, ok, None).await;
+        assert_eq!(changed["is_administrator"], administrator);
+        // The open session has the new role at once.
+        assert_eq!(fixture.call(&Call::list(&theirs)).await.0, allowed);
+    }
+    let call = Call::role(Method::DELETE, &admin, fixture.admin_id);
+    let own = Some("cannot_remove_own_role");
+    conforms(&router, &mut seen, "own role", call, conflict, own).await;
+    sqlx::query("UPDATE administrator_bootstrap SET account_id = $1, initialized_at = now()")
+        .bind(promoted)
+        .execute(&mut fixture.raw)
+        .await
+        .expect("initial administrator");
+    let call = Call::role(Method::PUT, &admin, promoted);
+    conforms(&router, &mut seen, "role again", call, ok, None).await;
+    for call in [
+        Call::role(Method::DELETE, &admin, promoted),
+        Call::disable(&admin, promoted),
+    ] {
+        let kept = Some("initial_administrator_protected");
+        conforms(&router, &mut seen, "initial", call, conflict, kept).await;
+    }
+
+    let call = Call::email(&admin, promoted, "  Test@Example.com ");
+    let changed = conforms(&router, &mut seen, "email", call, ok, None).await;
+    assert_eq!(changed["email"], "test@example.com");
+    for (name, call, status, error) in [
+        (
+            "email taken",
+            Call::email(&admin, pending, "TEST@example.com"),
+            conflict,
+            "email_taken",
+        ),
+        (
+            "email unknown",
+            Call::email(&admin, Uuid::nil(), "test-other@example.com"),
+            missing,
+            "not_found",
+        ),
+        (
+            "remove unknown",
+            Call::remove_email(&admin, Uuid::nil()),
+            missing,
+            "not_found",
+        ),
+    ] {
+        conforms(&router, &mut seen, name, call, status, Some(error)).await;
+    }
+    for name in ["remove email", "remove again"] {
+        let call = Call::remove_email(&admin, promoted).body("canary");
+        let removed = conforms(&router, &mut seen, name, call, ok, None).await;
+        assert_eq!(removed["email"], Value::Null);
+    }
+
     let call = Call::sessions(&admin, fixture.admin_id);
     let listed = conforms(&router, &mut seen, "sessions", call, ok, None).await;
     let own = listed["sessions"][0]["id"].as_str().expect("id");
@@ -638,6 +815,8 @@ async fn every_documented_response_is_exercised_and_matches() {
     refused.extend(change_denials(&admin, &member, pending));
     refused.extend(session_denials(&admin, &member, fixture.admin_id, own));
     refused.extend(recovery_denials(&admin, &member, pending));
+    refused.extend(role_denials(&admin, &member, pending));
+    refused.extend(email_denials(&admin, &member, pending));
     for (name, call, status, error) in refused {
         let status = StatusCode::from_u16(status).expect("status");
         conforms(&router, &mut seen, name, call, status, Some(error)).await;
@@ -651,6 +830,10 @@ async fn every_documented_response_is_exercised_and_matches() {
         Call::rename(&admin, pending, "test-other"),
         Call::disable(&admin, pending),
         Call::recover(&admin, pending),
+        Call::role(Method::PUT, &admin, pending),
+        Call::role(Method::DELETE, &admin, pending),
+        Call::email(&admin, pending, "test-other@example.com"),
+        Call::remove_email(&admin, pending),
         Call::sessions(&admin, pending),
         Call::revoke(&admin, pending, own),
     ] {
@@ -665,6 +848,69 @@ async fn every_documented_response_is_exercised_and_matches() {
     assert_eq!(served.headers()[header::CONTENT_TYPE], JSON);
     assert_eq!(served.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(text(served).await, DOCUMENT);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn an_email_reaches_neither_the_log_nor_the_audit() {
+    captured_log();
+    let mut fixture = Fixture::new().await;
+    let id = fixture.account("test-mail", "active", false).await;
+    let admin = fixture.admin.clone();
+    let stored = "log-canary@example.com";
+    let (status, body) = fixture
+        .call(&Call::email(&admin, id, " Log-Canary@Example.COM "))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["email"], stored);
+    let (_, listed) = fixture.call(&Call::list(&admin)).await;
+    let listed = listed["accounts"].as_array().expect("accounts");
+    assert!(listed.iter().any(|account| account["email"] == stored));
+    for (call, status, error) in [
+        (
+            Call::email(&admin, fixture.admin_id, "LOG-CANARY@example.com"),
+            StatusCode::CONFLICT,
+            "email_taken",
+        ),
+        (
+            Call::email(&admin, id, "Log-Canary@nowhere"),
+            StatusCode::BAD_REQUEST,
+            "invalid_request",
+        ),
+        (
+            Call::email(&admin, Uuid::nil(), "log-unknown@example.com"),
+            StatusCode::NOT_FOUND,
+            "not_found",
+        ),
+    ] {
+        assert_eq!(
+            fixture.call(&call).await,
+            (status, json!({ "error": error }))
+        );
+    }
+    let removed = fixture.call(&Call::remove_email(&admin, id)).await;
+    assert_eq!(removed.0, StatusCode::OK);
+
+    let log = captured_log().lock().expect("log lock").clone();
+    let log = String::from_utf8(log).expect("utf-8").to_ascii_lowercase();
+    let of_target = |event: &str| {
+        log.lines()
+            .any(|line| line.contains(event) && line.contains(&id.to_string()))
+    };
+    assert!(of_target("account_email_set"));
+    let taken_by = fixture.admin_id.to_string();
+    assert!(log.lines().any(|line| {
+        ["account_request_denied", "email_taken", taken_by.as_str()]
+            .iter()
+            .all(|part| line.contains(part))
+    }));
+    for secret in ["log-canary", "log-unknown"] {
+        assert!(!log.contains(secret), "the log holds {secret}");
+    }
+    let secrets = ["log-canary", "Log-Canary", "LOG-CANARY", "log-unknown"];
+    let (router, raw) = (&fixture.router, &mut fixture.raw);
+    assert_not_in_audit_api(router, raw, "account_email_change", &secrets).await;
     fixture.drop_database().await;
 }
 
@@ -693,6 +939,11 @@ async fn only_administrators_manage_accounts() {
             Call::rename(cookie, target, "test-other").uri("/api/v1/accounts/canary"),
             Call::disable(cookie, target),
             Call::disable(cookie, target).uri("/api/v1/accounts/canary/disable"),
+            Call::role(Method::PUT, cookie, target),
+            Call::role(Method::DELETE, cookie, target),
+            Call::email(cookie, target, "test-other@example.com"),
+            Call::email(cookie, target, "a@b"),
+            Call::remove_email(cookie, target),
             Call::list(cookie),
             Call::create(cookie, "test-other"),
             Call::reissue(cookie, pending),
@@ -715,6 +966,10 @@ async fn only_administrators_manage_accounts() {
             Call::reissue(&admin, pending),
             Call::revoke(&admin, target, live),
             Call::recover(&admin, target),
+            Call::role(Method::PUT, &admin, target),
+            Call::role(Method::DELETE, &admin, target),
+            Call::email(&admin, target, "test-other@example.com"),
+            Call::remove_email(&admin, target),
         ] {
             let status = fixture.call(&call.origin(origin)).await.0;
             assert_eq!(status, StatusCode::FORBIDDEN);

@@ -38,8 +38,13 @@ view.onSignOut(() => void flow.signOut());
 view.onCreate((username) => void settled(flow.create(username)));
 view.onReissue((accountId) => void settled(flow.reissue(accountId)));
 view.onRename((accountId, username) => void settled(flow.rename(accountId, username)));
+view.onEditEmail((account) => flow.editEmail(account));
+view.onSetEmail((accountId, email) => void settled(flow.setEmail(accountId, email)));
+view.onRemoveEmail((accountId) => void settled(flow.removeEmail(accountId)));
 view.onDisable((accountId) => void settled(flow.disable(accountId)));
 view.onRecover((accountId) => void settled(flow.recover(accountId)));
+view.onGrantAdministrator((accountId) => void settled(flow.grantAdministrator(accountId)));
+view.onRevokeAdministrator((accountId) => void settled(flow.revokeAdministrator(accountId)));
 view.onRevoke((sessionId) => void flow.revoke(sessionId));
 window.addEventListener("pagehide", () => {
   void showAccess();

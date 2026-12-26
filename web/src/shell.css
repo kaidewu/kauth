@@ -205,6 +205,30 @@
   color: inherit;
 }
 
+/* Accounts only: their rows carry the email on a second line. */
+#accounts button {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 0 0.75rem;
+}
+
+#accounts button::before {
+  grid-row: 1;
+}
+
+#accounts .email {
+  grid-column: 2 / -1;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 0.875rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#record-email {
+  overflow-wrap: anywhere;
+}
+
 .state[data-state="pending"] {
   color: var(--accent);
   font-weight: 600;

@@ -95,5 +95,6 @@ test("keeps usernames and codes out of the log", async () => {
   expect(count("account_created")).toBe(1);
   expect(count("account_renamed")).toBeGreaterThan(0);
   expect(count("account_disabled")).toBeGreaterThan(0);
+  expect(count("account_email_set")).toBeGreaterThan(0);
   expectAbsentFromLog([...load("lifecycle.json").secrets, UNKNOWN]);
 });

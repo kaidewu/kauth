@@ -32,8 +32,8 @@ async fn token(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, ApiError> {
-    let credentials = credentials(&headers);
     let form = body.ok().filter(|_| is_form(&headers));
+    let credentials = credentials(&headers, form.as_deref());
     // Spawned so a client disconnect cannot drop the audit write.
     let exchange = async move { service.exchange(credentials, form.as_deref()).await };
     let outcome = tokio::spawn(exchange.in_current_span())
@@ -47,11 +47,13 @@ async fn token(
     }
 }
 
-/// Exactly one `Authorization` header.
-fn credentials(headers: &HeaderMap) -> Option<ClientCredentials> {
+/// At most one `Authorization` header. The form counts only without one, so a bad header never
+/// falls back to it.
+fn credentials(headers: &HeaderMap, form: Option<&[u8]>) -> Option<ClientCredentials> {
     let mut values = headers.get_all(AUTHORIZATION).iter();
     match (values.next(), values.next()) {
-        (Some(value), None) => ClientCredentials::parse(value.to_str().ok()?),
+        (Some(value), None) => ClientCredentials::from_header(value.to_str().ok()?),
+        (None, _) => ClientCredentials::from_form(form?),
         _ => None,
     }
 }

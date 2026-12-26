@@ -72,6 +72,61 @@ impl AuthorizationError {
     }
 }
 
+/// The granted scopes. `openid` is always one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Scopes {
+    pub profile: bool,
+    pub email: bool,
+    pub groups: bool,
+    pub offline_access: bool,
+}
+
+impl Scopes {
+    /// Whether every word of `raw` was granted. An unknown word was not.
+    pub fn covers(&self, raw: &str) -> bool {
+        raw.split(' ')
+            .filter(|word| !word.is_empty())
+            .all(|word| match word {
+                "openid" => true,
+                "profile" => self.profile,
+                "email" => self.email,
+                "groups" => self.groups,
+                "offline_access" => self.offline_access,
+                _ => false,
+            })
+    }
+
+    /// `None` without `openid`. Unknown scopes are dropped.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let has = |name: &str| raw.split(' ').any(|one| one == name);
+        has("openid").then(|| Self {
+            profile: has("profile"),
+            email: has("email"),
+            groups: has("groups"),
+            offline_access: has("offline_access"),
+        })
+    }
+}
+
+impl fmt::Display for Scopes {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("openid")?;
+        if self.profile {
+            f.write_str(" profile")?;
+        }
+        if self.email {
+            f.write_str(" email")?;
+        }
+        if self.groups {
+            f.write_str(" groups")?;
+        }
+        if self.offline_access {
+            f.write_str(" offline_access")?;
+        }
+        Ok(())
+    }
+}
+
 /// A request that passed every check. `callback` is the registered string.
 #[derive(Clone, PartialEq, Eq)]
 pub struct AuthorizationRequest {
@@ -82,6 +137,7 @@ pub struct AuthorizationRequest {
     pub code_challenge: [u8; 32],
     pub prompt_none: bool,
     pub max_age: Option<u32>,
+    pub scopes: Scopes,
 }
 
 impl fmt::Debug for AuthorizationRequest {
@@ -197,10 +253,10 @@ impl AuthorizationQuery {
         if !matches!(self.get("response_mode"), None | Some("query")) {
             return Err(E::InvalidRequest);
         }
-        let openid = |scope: &str| scope.split(' ').any(|one| one == "openid");
-        if !self.get("scope").is_some_and(openid) {
-            return Err(E::InvalidScope);
-        }
+        let scopes = self
+            .get("scope")
+            .and_then(Scopes::parse)
+            .ok_or(E::InvalidScope)?;
         let state = self
             .get("state")
             .filter(|state| is_opaque(state))
@@ -249,6 +305,7 @@ impl AuthorizationQuery {
             code_challenge,
             prompt_none,
             max_age,
+            scopes,
         })
     }
 }
@@ -362,6 +419,57 @@ mod tests {
     }
 
     #[test]
+    fn scopes_have_one_form() {
+        for (raw, expected) in [
+            ("openid", "openid"),
+            ("profile openid", "openid profile"),
+            ("groups openid", "openid groups"),
+            ("email openid", "openid email"),
+            (
+                "groups unknown offline_access openid email profile openid",
+                "openid profile email groups offline_access",
+            ),
+            ("offline_access openid", "openid offline_access"),
+            ("openid Profile EMAIL GROUPS Offline_Access", "openid"),
+        ] {
+            let scopes = Scopes::parse(raw).unwrap();
+            assert_eq!(scopes.to_string(), expected, "{raw}");
+            assert_eq!(Scopes::parse(expected), Some(scopes), "{raw}");
+        }
+        for raw in ["", "profile groups", "OpenID", "openid,profile"] {
+            assert_eq!(Scopes::parse(raw), None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn a_scope_is_covered_only_by_granted_words() {
+        let granted = Scopes::parse("openid profile offline_access").unwrap();
+        for covered in [
+            "openid profile offline_access",
+            "offline_access profile openid",
+            "openid openid profile",
+            "openid",
+            "profile",
+            "offline_access",
+            " ",
+            "  openid  ",
+        ] {
+            assert!(granted.covers(covered), "{covered:?}");
+        }
+        for wider in [
+            "openid email",
+            "openid groups",
+            "openid profile offline_access email",
+            "openid unknown",
+            "openid Profile",
+            "openid\tprofile",
+        ] {
+            assert!(!granted.covers(wider), "{wider:?}");
+        }
+        assert!(!Scopes::parse("openid").unwrap().covers("offline_access"));
+    }
+
+    #[test]
     fn a_valid_request_keeps_its_values() {
         let request = run(&encode(&VALID)).unwrap();
         assert_eq!(request.application_id.to_string(), CLIENT);
@@ -371,6 +479,13 @@ mod tests {
         assert_eq!(request.code_challenge, std::array::from_fn(|i| i as u8));
         assert!(!request.prompt_none);
         assert_eq!(request.max_age, None);
+        let scopes = Scopes {
+            profile: true,
+            email: false,
+            groups: false,
+            offline_access: false,
+        };
+        assert_eq!(request.scopes, scopes);
         for (name, value) in [("nonce", "test-nonce"), ("prompt", "none")] {
             let request = run(&with(name, &[value])).unwrap();
             assert_eq!(request.nonce.is_some(), name == "nonce");

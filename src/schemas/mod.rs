@@ -14,6 +14,7 @@ pub mod token;
 pub use account::{
     AccountActivationResponse, AccountListResponse, AccountResponse, AccountSessionListResponse,
     AccountSessionResponse, ActivationCodeResponse, CreateAccountRequest, RenameAccountRequest,
+    SetEmailRequest,
 };
 pub use application::{
     ApplicationListResponse, ApplicationRegistrationResponse, ApplicationResponse,

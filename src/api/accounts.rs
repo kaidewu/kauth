@@ -5,7 +5,7 @@ use axum::extract::{FromRef, Path, RawQuery, State};
 use axum::http::{StatusCode, header::CONTENT_TYPE};
 use axum::middleware::from_fn_with_state;
 use axum::response::IntoResponse;
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use tracing::Instrument;
 use uuid::Uuid;
@@ -14,10 +14,10 @@ use super::ApiError;
 use super::enrollment::{NO_STORE, accept};
 use super::origin::require_same_origin;
 use super::session::AdministratorSession;
-use crate::domain::{AccountRejection, PublicOrigin, Username};
+use crate::domain::{AccountRejection, ActiveSession, Email, PublicOrigin, Username};
 use crate::schemas::{
     AccountActivationResponse, AccountListResponse, AccountResponse, AccountSessionListResponse,
-    AccountSessionResponse, CreateAccountRequest, RenameAccountRequest,
+    AccountSessionResponse, CreateAccountRequest, RenameAccountRequest, SetEmailRequest,
 };
 use crate::services::{AccountError, AccountService, SessionService};
 
@@ -52,6 +52,14 @@ where
         .route("/api/v1/accounts/{account_id}", patch(rename))
         .route("/api/v1/accounts/{account_id}/disable", post(disable))
         .route("/api/v1/accounts/{account_id}/recover", post(recover))
+        .route(
+            "/api/v1/accounts/{account_id}/administrator",
+            put(grant_administrator).delete(revoke_administrator),
+        )
+        .route(
+            "/api/v1/accounts/{account_id}/email",
+            put(set_email).delete(remove_email),
+        )
         .route("/api/v1/accounts/{account_id}/sessions", get(list_sessions))
         .route(
             "/api/v1/accounts/{account_id}/sessions/{session_id}",
@@ -156,6 +164,95 @@ async fn recover(
     Ok((NO_STORE, Json(AccountActivationResponse::from(issued))))
 }
 
+async fn grant_administrator(
+    State(state): State<AccountsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    set_administrator(state, session, query, id, true).await
+}
+
+async fn revoke_administrator(
+    State(state): State<AccountsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    set_administrator(state, session, query, id, false).await
+}
+
+async fn set_administrator(
+    state: AccountsState,
+    session: ActiveSession,
+    query: Option<String>,
+    id: Result<Path<Uuid>, PathRejection>,
+    administrator: bool,
+) -> Result<impl IntoResponse, ApiError> {
+    let (None, Ok(Path(target))) = (query, id) else {
+        return Err(ApiError::InvalidRequest);
+    };
+    // Spawned so a client disconnect cannot drop the denial audit write.
+    let change = async move {
+        let accounts = state.accounts;
+        accounts
+            .set_administrator(&session, target, administrator)
+            .await
+    };
+    let account = tokio::spawn(change.in_current_span())
+        .await
+        .map_err(|_| ApiError::Internal)?
+        .map_err(|error| match error {
+            AccountError::Rejected(AccountRejection::NotActive) => ApiError::AccountNotActive,
+            error => error.into(),
+        })?;
+    Ok((NO_STORE, Json(AccountResponse::from(account))))
+}
+
+async fn set_email(
+    State(state): State<AccountsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+    body: Result<Json<SetEmailRequest>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let request = accept(query, body)?;
+    let Ok(Path(target)) = id else {
+        return Err(ApiError::InvalidRequest);
+    };
+    let email = Email::parse(&request.email).map_err(|_| ApiError::InvalidRequest)?;
+    change_email(state, session, target, Some(email)).await
+}
+
+async fn remove_email(
+    State(state): State<AccountsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (None, Ok(Path(target))) = (query, id) else {
+        return Err(ApiError::InvalidRequest);
+    };
+    change_email(state, session, target, None).await
+}
+
+async fn change_email(
+    state: AccountsState,
+    session: ActiveSession,
+    target: Uuid,
+    email: Option<Email>,
+) -> Result<impl IntoResponse + use<>, ApiError> {
+    // Spawned so a client disconnect cannot drop the denial audit write.
+    let change = async move {
+        let accounts = state.accounts;
+        accounts.set_email(&session, target, email.as_ref()).await
+    };
+    let account = tokio::spawn(change.in_current_span())
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    Ok((NO_STORE, Json(AccountResponse::from(account))))
+}
+
 async fn list_sessions(
     State(state): State<AccountsState>,
     AdministratorSession(session): AdministratorSession,
@@ -203,6 +300,7 @@ impl From<AccountError> for ApiError {
     fn from(error: AccountError) -> Self {
         match error {
             AccountError::Rejected(AccountRejection::UsernameTaken) => Self::UsernameTaken,
+            AccountError::Rejected(AccountRejection::EmailTaken) => Self::EmailTaken,
             AccountError::Rejected(AccountRejection::UnknownAccount) => Self::NotFound,
             AccountError::Rejected(AccountRejection::NotPending) => Self::AccountNotPending,
             AccountError::Rejected(AccountRejection::SelfDisable) => Self::CannotDisableSelf,
@@ -212,6 +310,10 @@ impl From<AccountError> for ApiError {
             AccountError::Rejected(
                 AccountRejection::SelfRecovery | AccountRejection::NotActive,
             ) => Self::AccountNotRecoverable,
+            AccountError::Rejected(AccountRejection::SelfRevoke) => Self::CannotRemoveOwnRole,
+            AccountError::Rejected(AccountRejection::InitialAdministrator) => {
+                Self::InitialAdministratorProtected
+            }
             AccountError::Unavailable(_) => Self::Unavailable,
         }
     }

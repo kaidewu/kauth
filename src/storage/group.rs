@@ -1,7 +1,7 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::account::{account_from_row, actor_refusal, lock_actor_and_target};
+use super::account::{AccountRow, actor_refusal, lock_actor_and_target};
 use super::{DependencyError, PostgresStore, audit, session};
 use crate::domain::{
     Account, AccountRejection, ActiveSession, AuditActor, AuditEvent, AuditOperation, AuditOutcome,
@@ -81,8 +81,8 @@ impl PostgresStore {
         if !known {
             return Ok(None);
         }
-        let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
-            "SELECT a.id, a.username, a.status, a.is_administrator \
+        let rows: Vec<AccountRow> = sqlx::query_as(
+            "SELECT a.id, a.username, a.email, a.status, a.is_administrator \
              FROM group_members m JOIN accounts a ON a.id = m.account_id \
              WHERE m.group_id = $1 ORDER BY a.username",
         )
@@ -90,7 +90,7 @@ impl PostgresStore {
         .fetch_all(&self.pool)
         .await?;
         rows.into_iter()
-            .map(|(id, username, status, admin)| account_from_row(id, &username, &status, admin))
+            .map(Account::try_from)
             .collect::<Result<_, _>>()
             .map(Some)
     }

@@ -12,6 +12,7 @@ import { layOut } from "../src/views/orbit";
 const person = (id: string, status: AccountResponse["status"] = "active", admin = false) => ({
   id,
   username: `test-${id}`,
+  email: null,
   status,
   is_administrator: admin,
 });

@@ -1,7 +1,7 @@
 use uuid::Uuid;
 
 use crate::domain::{
-    Account, AccountRejection, ActiveSession, EnrollmentCode, SessionRecord, Username,
+    Account, AccountRejection, ActiveSession, Email, EnrollmentCode, SessionRecord, Username,
 };
 use crate::storage::{Dependencies, DependencyError, SharedDependencies};
 
@@ -80,6 +80,29 @@ impl AccountService {
         Ok(account)
     }
 
+    /// `None` removes it.
+    pub async fn set_email(
+        &self,
+        actor: &ActiveSession,
+        target: Uuid,
+        email: Option<&Email>,
+    ) -> Result<Account, AccountError> {
+        let account = self
+            .dependencies()?
+            .postgres
+            .set_account_email(actor, target, email)
+            .await
+            .map_err(unavailable("postgres"))?
+            .map_err(|rejection| denied(rejection, actor.account_id, Some(target)))?;
+        tracing::info!(
+            event = "account_email_set",
+            actor_id = %actor.account_id,
+            account_id = %account.id,
+            present = email.is_some()
+        );
+        Ok(account)
+    }
+
     pub async fn disable(&self, actor: Uuid, target: Uuid) -> Result<Account, AccountError> {
         let account = self
             .dependencies()?
@@ -89,6 +112,28 @@ impl AccountService {
             .map_err(unavailable("postgres"))?
             .map_err(|rejection| denied(rejection, actor, Some(target)))?;
         tracing::info!(event = "account_disabled", actor_id = %actor, account_id = %account.id);
+        Ok(account)
+    }
+
+    pub async fn set_administrator(
+        &self,
+        actor: &ActiveSession,
+        target: Uuid,
+        administrator: bool,
+    ) -> Result<Account, AccountError> {
+        let account = self
+            .dependencies()?
+            .postgres
+            .set_administrator(actor, target, administrator)
+            .await
+            .map_err(unavailable("postgres"))?
+            .map_err(|rejection| denied(rejection, actor.account_id, Some(target)))?;
+        tracing::info!(
+            event = "administrator_role_set",
+            actor_id = %actor.account_id,
+            account_id = %account.id,
+            administrator
+        );
         Ok(account)
     }
 

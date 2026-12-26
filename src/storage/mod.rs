@@ -11,6 +11,7 @@ mod passkey;
 mod postgres;
 mod recovery;
 mod redis;
+mod renewal;
 mod session;
 mod sign_in;
 

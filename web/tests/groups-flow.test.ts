@@ -7,6 +7,7 @@ const group = { id: "g1", name: "team" };
 const account = (id: string) => ({
   id,
   username: `user-${id}`,
+  email: null,
   status: "active",
   is_administrator: false,
 });

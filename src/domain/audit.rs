@@ -3,7 +3,7 @@ use uuid::Uuid;
 
 use super::{
     AccessDenial, AccountRejection, ApplicationRejection, EnrollmentRejection, ExchangeRejection,
-    GroupRejection, PasskeyRejection, SignInRejection,
+    GroupRejection, PasskeyRejection, RenewalRejection, SignInRejection,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,10 +29,14 @@ pub enum AuditOperation {
     ApplicationGroupRemove,
     ApplicationAccess,
     TokenExchange,
+    AdministratorGrant,
+    AdministratorRevoke,
+    AccountEmailChange,
+    TokenRenewal,
 }
 
 impl AuditOperation {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 25] = [
         Self::AdministratorBootstrap,
         Self::EnrollmentCodeIssue,
         Self::EnrollmentCodeVerify,
@@ -54,6 +58,10 @@ impl AuditOperation {
         Self::ApplicationGroupRemove,
         Self::ApplicationAccess,
         Self::TokenExchange,
+        Self::AdministratorGrant,
+        Self::AdministratorRevoke,
+        Self::AccountEmailChange,
+        Self::TokenRenewal,
     ];
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -85,6 +93,10 @@ impl AuditOperation {
             Self::ApplicationGroupRemove => "application_group_remove",
             Self::ApplicationAccess => "application_access",
             Self::TokenExchange => "token_exchange",
+            Self::AdministratorGrant => "administrator_grant",
+            Self::AdministratorRevoke => "administrator_revoke",
+            Self::AccountEmailChange => "account_email_change",
+            Self::TokenRenewal => "token_renewal",
         }
     }
 }
@@ -125,6 +137,7 @@ pub enum AuditReason {
     Application(ApplicationRejection),
     Access(AccessDenial),
     Exchange(ExchangeRejection),
+    Renewal(RenewalRejection),
 }
 
 impl AuditReason {
@@ -140,6 +153,7 @@ impl AuditReason {
             Self::Application(rejection) => rejection.as_str(),
             Self::Access(denial) => denial.as_str(),
             Self::Exchange(rejection) => rejection.as_str(),
+            Self::Renewal(rejection) => rejection.as_str(),
         }
     }
 }

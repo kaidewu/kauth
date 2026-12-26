@@ -119,6 +119,7 @@ fieldset {
     [data-state$="_taken"],
     [data-state$="_unconfirmed"],
     [data-state="invalid_request"],
+    [data-state="email_invalid"],
     [data-state="failed"],
     [data-state$="unknown"],
     [data-state="unchecked"],
@@ -257,6 +258,10 @@ textarea {
 
 .field p {
   color: var(--muted);
+}
+
+#email-message:is([data-state="invalid_request"], [data-state="email_taken"]) {
+  color: var(--alarm);
 }
 
 .pair {

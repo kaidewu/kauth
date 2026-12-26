@@ -9,6 +9,7 @@ import type { AccountResponse } from "../src/types/account";
 const member: AccountResponse = {
   id: "00000000-0000-0000-0000-000000000002",
   username: "test-member",
+  email: null,
   status: "active",
   is_administrator: false,
 };
@@ -46,6 +47,9 @@ function setup(...replies: (Response | Error)[]) {
     showCode: vi.fn(),
     resetForm: vi.fn(),
     closeDialogs: vi.fn(),
+    openEmail: vi.fn(),
+    showEmailMessage: vi.fn(),
+    emailOpen: vi.fn(() => true),
     showSessions: vi.fn(),
     focusRecord: vi.fn(),
   };

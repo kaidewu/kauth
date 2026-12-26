@@ -29,6 +29,53 @@ impl Username {
     }
 }
 
+const EMAIL_MAX_LEN: usize = 254;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("invalid email")]
+pub struct EmailError;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Email(String);
+
+impl fmt::Debug for Email {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+impl Email {
+    /// ASCII only: Unicode case rules differ between Rust and PostgreSQL.
+    pub fn parse(raw: &str) -> Result<Self, EmailError> {
+        let email = raw.trim().to_ascii_lowercase();
+        let alphanumeric = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        let atom = |atom: &str| {
+            !atom.is_empty()
+                && atom
+                    .bytes()
+                    .all(|b| alphanumeric(b) || b"!#$%&'*+/=?^_`{|}~-".contains(&b))
+        };
+        let label = |label: &str| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.bytes().all(|b| alphanumeric(b) || b == b'-')
+        };
+        let valid = email.len() <= EMAIL_MAX_LEN
+            && email.split_once('@').is_some_and(|(local, domain)| {
+                local.len() <= 64
+                    && local.split('.').all(atom)
+                    && domain.contains('.')
+                    && domain.split('.').all(label)
+            });
+        valid.then_some(Self(email)).ok_or(EmailError)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The naming rule of usernames and group names.
 pub(super) fn normalize_name(raw: &str) -> Option<String> {
     let name = raw.trim().to_ascii_lowercase();
@@ -64,6 +111,7 @@ impl AccountStatus {
 pub struct Account {
     pub id: Uuid,
     pub username: Username,
+    pub email: Option<Email>,
     pub status: AccountStatus,
     pub is_administrator: bool,
 }
@@ -71,6 +119,7 @@ pub struct Account {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountRejection {
     UsernameTaken,
+    EmailTaken,
     UnknownAccount,
     NotPending,
     SelfDisable,
@@ -79,12 +128,15 @@ pub enum AccountRejection {
     ActorSessionEnded,
     SelfRecovery,
     NotActive,
+    SelfRevoke,
+    InitialAdministrator,
 }
 
 impl AccountRejection {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::UsernameTaken => "username_taken",
+            Self::EmailTaken => "email_taken",
             Self::UnknownAccount => "unknown_account",
             Self::NotPending => "not_pending",
             Self::SelfDisable => "self_disable",
@@ -93,6 +145,8 @@ impl AccountRejection {
             Self::ActorSessionEnded => "session_ended",
             Self::SelfRecovery => "self_recovery",
             Self::NotActive => "not_active",
+            Self::SelfRevoke => "self_revoke",
+            Self::InitialAdministrator => "initial_administrator",
         }
     }
 }
@@ -107,6 +161,62 @@ mod tests {
         assert_eq!(name.as_str(), "test-admin.1_x");
         assert!(Username::parse("abc").is_ok());
         assert!(Username::parse(&"a".repeat(64)).is_ok());
+    }
+
+    /// A local part of 64 bytes and a domain that ends in a label of `last` bytes.
+    fn long_address(last: usize) -> String {
+        let (a, b, c) = ("b".repeat(63), "c".repeat(63), "d".repeat(last));
+        format!("{}@{a}.{b}.{c}", "a".repeat(64))
+    }
+
+    #[test]
+    fn an_email_is_trimmed_lowercased_and_redacted() {
+        let email = Email::parse("  Test.User+x@Example.COM \n").unwrap();
+        assert_eq!(email.as_str(), "test.user+x@example.com");
+        assert_eq!(format!("{email:?}"), "[redacted]");
+        assert_eq!(long_address(61).len(), 254);
+        for raw in [
+            "!#$%&'*+/=?^_`{|}~-@example.test",
+            "a@xn--mnchen-3ya.example",
+            &long_address(61),
+        ] {
+            assert!(Email::parse(raw).is_ok(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn every_other_email_is_refused() {
+        let local = format!("{}@example.com", "a".repeat(65));
+        let label = format!("a@{}.com", "b".repeat(64));
+        for raw in [
+            "",
+            "a",
+            "a@",
+            "@example.com",
+            "a@b",
+            "a@@example.com",
+            "a@b@example.com",
+            "a b@example.com",
+            "a@exa mple.com",
+            ".a@example.com",
+            "a.@example.com",
+            "a..b@example.com",
+            "\"a\"@example.com",
+            "a@[127.0.0.1]",
+            "a@-b.com",
+            "a@b-.com",
+            "a@b..com",
+            "a@example.com.",
+            "a@ex_ample.com",
+            "é@example.com",
+            "a@exämple.com",
+            "\u{212a}@example.com",
+            &local,
+            &label,
+            &long_address(62),
+        ] {
+            assert_eq!(Email::parse(raw), Err(EmailError), "{raw}");
+        }
     }
 
     #[test]

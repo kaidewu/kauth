@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { expect, test, type Browser, type Page } from "@playwright/test";
-import { CONSOLE_MESSAGES } from "../src/views/console";
+import { CONSOLE_MESSAGES, EMAIL_MESSAGES } from "../src/views/console";
 import { STATUS_MESSAGES } from "../src/views/enrollment";
 import { SIGN_IN_MESSAGES } from "../src/views/sign-in";
 import { expectStatus, launchChrome, ORIGIN, scratch } from "./support/browser";
@@ -12,6 +12,9 @@ const NEW_ADMIN = "test-keeper";
 const MEMBER = "test-member";
 const NEW_MEMBER = "test-person";
 const ACCOUNTS = "/api/v1/accounts";
+const ADMIN_EMAIL = "keeper@example.test";
+const MEMBER_EMAIL = "person@example.test";
+const CHANGED_EMAIL = "changed@example.test";
 
 let browser: Browser;
 let close: () => Promise<void>;
@@ -156,6 +159,84 @@ test("renames and disables accounts while their sessions are open", async () => 
   await expect(screen.locator(`#rename-${adminId}`)).toBeVisible();
   await expect(screen.locator(`#disable-${adminId}`)).toHaveCount(0);
 
+  const emailDialog = screen.locator("#email-dialog");
+  const email = emailDialog.getByRole("textbox", { name: "Email" });
+  const emailMessage = emailDialog.locator("#email-message");
+  const removal = emailDialog.getByRole("button", { name: "Remove email" });
+  const recordEmail = screen.locator("#record-email");
+  // By keyboard only. A disabled button cannot take focus, so each press waits for it.
+  const openEmail = async (id: string) => {
+    for (const button of [`#open-account-${id}`, `#edit-email-${id}`]) {
+      await expect(screen.locator(button)).toBeEnabled();
+      await screen.locator(button).press("Enter");
+    }
+    await expect(email).toBeFocused();
+    await expect(emailMessage).toBeEmpty();
+    await expect(email).not.toHaveAttribute("aria-invalid");
+  };
+  const saveEmail = async (address: string) => {
+    await email.fill(address);
+    await email.press("Enter");
+  };
+  const saved = async (id: string, shown: string, done: string) => {
+    await expectStatus(screen, done);
+    await expect(emailDialog).toBeHidden();
+    await expect(recordEmail).toHaveText(shown);
+    await expect(row(id).locator(".email")).toHaveText(shown);
+  };
+  const { email_set, email_removed } = CONSOLE_MESSAGES;
+  await expect(row(memberId).locator(".email")).toHaveText("No email");
+  await openEmail(adminId);
+  await expect(removal).toBeHidden();
+  await saveEmail(ADMIN_EMAIL);
+  await saved(adminId, ADMIN_EMAIL, email_set);
+
+  await openEmail(memberId);
+  await expect(recordEmail).toHaveText("No email");
+  await expect(removal).toBeHidden();
+  for (const [address, refusal] of [
+    ["a@b", EMAIL_MESSAGES.invalid_request],
+    [ADMIN_EMAIL.toUpperCase(), EMAIL_MESSAGES.email_taken],
+  ]) {
+    await saveEmail(address);
+    await expect(emailMessage).toHaveText(refusal);
+    await expect(email).toHaveAttribute("aria-invalid", "true");
+    await expect(email).toBeFocused();
+    await expect(email).toHaveValue(address);
+  }
+  await saveEmail(MEMBER_EMAIL.toUpperCase());
+  await saved(memberId, MEMBER_EMAIL, email_set);
+  await openEmail(memberId);
+  await expect(email).toHaveValue(MEMBER_EMAIL);
+  await saveEmail(CHANGED_EMAIL);
+  await saved(memberId, CHANGED_EMAIL, email_set);
+  await openEmail(memberId);
+  await removal.press("Enter");
+  await saved(memberId, "No email", email_removed);
+
+  const changeRole = async(action: string, dialogId: string, confirm: string, done: string) => {
+    await screen.locator(`#open-account-${memberId}`).click();
+    await screen.locator(`#${action}-${memberId}`).click();
+    const dialog = screen.locator(dialogId);
+    await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+    await dialog.getByRole("button", { name: confirm }).click();
+    await expectStatus(screen, done);
+  };
+  const role = screen.locator("#record-role");
+  const { role_granted, role_removed } = CONSOLE_MESSAGES;
+  await changeRole("make-admin", "#grant-dialog", "Make administrator", role_granted);
+  await expect(role).toBeVisible();
+  await bPage.goto(`${ORIGIN}/console`);
+  await expect(bPage.locator(`#account-${adminId}`)).toHaveText(NEW_ADMIN);
+  await bPage.locator(`#open-account-${adminId}`).click();
+  await bPage.locator(`#disable-${adminId}`).click();
+  await bPage.locator("#disable-dialog").getByRole("button", { name: "Disable account" }).click();
+  await expectStatus(bPage, CONSOLE_MESSAGES.initial_administrator_protected);
+  await changeRole("remove-admin", "#revoke-dialog", "Remove administrator", role_removed);
+  await expect(role).toBeHidden();
+  expect((await bPage.goto(`${ORIGIN}/console`))!.status()).toBe(403);
+  await bPage.goto(`${ORIGIN}/`);
+
   await a.context.storageState({ path: scratch("member-a.json") });
   await bContext.storageState({ path: scratch("member-b.json") });
   await admin.context.storageState({ path: scratch("admin.json") });
@@ -185,6 +266,12 @@ test("renames and disables accounts while their sessions are open", async () => 
   expect(mutations).toEqual([
     `PATCH ${ACCOUNTS}/${memberId}`,
     `PATCH ${ACCOUNTS}/${adminId}`,
+    `PUT ${ACCOUNTS}/${adminId}/email`,
+    // Malformed, taken, set and changed.
+    ...Array<string>(4).fill(`PUT ${ACCOUNTS}/${memberId}/email`),
+    `DELETE ${ACCOUNTS}/${memberId}/email`,
+    `PUT ${ACCOUNTS}/${memberId}/administrator`,
+    `DELETE ${ACCOUNTS}/${memberId}/administrator`,
     `POST ${ACCOUNTS}/${memberId}/disable`,
   ]);
   for (const page of [a.page, bPage]) {
@@ -204,10 +291,11 @@ test("renames and disables accounts while their sessions are open", async () => 
   save("lifecycle.json", {
     adminId,
     memberId,
-    secrets: [ADMIN, NEW_ADMIN, MEMBER, NEW_MEMBER, bootstrap.code!, code].flatMap((value) => [
-      value,
-      value.replaceAll("-", ""),
-    ]),
+    secrets: [ADMIN, NEW_ADMIN, MEMBER, NEW_MEMBER, bootstrap.code!, code]
+      .flatMap((value) => [value, value.replaceAll("-", "")])
+      .concat(
+        [ADMIN_EMAIL, MEMBER_EMAIL, CHANGED_EMAIL].flatMap((value) => [value, value.toUpperCase()]),
+      ),
   });
 
   await a.context.close();

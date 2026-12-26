@@ -28,7 +28,7 @@ async fn decide(
     conn: &mut PgConnection,
     account: Uuid,
     application: Uuid,
-) -> Result<Result<(), AccessDenial>, DependencyError> {
+) -> Result<Result<Vec<GroupName>, AccessDenial>, DependencyError> {
     let mut tx = conn.begin().await.expect("begin");
     let decision = decide_access(&mut tx, account, application).await;
     tx.commit().await.expect("commit");
@@ -113,6 +113,7 @@ impl Fixture {
         decide(&mut self.raw, account, application)
             .await
             .expect("decision")
+            .map(drop)
     }
 
     async fn drop_database(self) {
@@ -277,7 +278,8 @@ async fn a_decision_waits_for(lock: &'static str, removal: &'static str) {
     let decision = tokio::spawn(async move { decide(&mut decider, MEMBER, wiki).await });
     wait_for_lock_wait(&mut fixture.raw).await;
     tx.commit().await.expect("commit");
-    assert_eq!(decision.await.expect("join"), Ok(NO_GROUP));
+    let decision = decision.await.expect("join");
+    assert_eq!(decision.map(|decided| decided.map(drop)), Ok(NO_GROUP));
     drop(held);
     fixture.drop_database().await;
 }
@@ -302,6 +304,31 @@ async fn a_decision_waits_for_an_assignment_removal() {
     .await;
 }
 
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_decision_names_only_the_groups_that_let_the_account_in() {
+    let mut fixture = Fixture::new().await;
+    let acting = fixture.session().await;
+    let mut allowed = Vec::new();
+    for name in ["team_a", "team.a", "team-b", "team0"] {
+        allowed.push(fixture.group(&acting, name, &[MEMBER]).await);
+    }
+    fixture.group(&acting, "only-person", &[MEMBER]).await;
+    // With another member, so that a join without the account filter would name it.
+    allowed.push(fixture.group(&acting, "only-application", &[OTHER]).await);
+    let wiki = fixture.application(&acting, "test-wiki", &allowed).await;
+
+    let decision = decide(&mut fixture.raw, MEMBER, wiki).await;
+    let printed = format!("{decision:?}");
+    for name in ["team", "only-"] {
+        assert!(!printed.contains(name), "{printed}");
+    }
+    let names = decision.expect("decision").expect("allowed");
+    let names: Vec<&str> = names.iter().map(GroupName::as_str).collect();
+    assert_eq!(names, ["team-b", "team.a", "team0", "team_a"]);
+    fixture.drop_database().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
 async fn a_removal_waits_for_a_decision_in_flight() {
@@ -314,7 +341,7 @@ async fn a_removal_waits_for_a_decision_in_flight() {
     for by_assignment in [true, false] {
         let mut tx = decider.begin().await.expect("begin");
         let decision = decide_access(&mut tx, MEMBER, wiki).await;
-        assert_eq!(decision, Ok(ALLOWED));
+        assert!(matches!(decision, Ok(Ok(_))), "{decision:?}");
         let (store, actor) = (fixture.database.store().await, acting.clone());
         let removal = tokio::spawn(async move {
             if by_assignment {

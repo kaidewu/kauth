@@ -4,6 +4,7 @@ import { createAccountsApi } from "../src/api/accounts";
 const account = {
   id: "00000000-0000-0000-0000-000000000002",
   username: "test-member",
+  email: null,
   status: "pending",
   is_administrator: false,
 };
@@ -24,6 +25,8 @@ describe("accounts api", () => {
     ["reissue", account.id, "POST", `/api/v1/accounts/${account.id}/activation-code`, 200, undefined],
     ["disable", account.id, "POST", `/api/v1/accounts/${account.id}/disable`, 200, undefined],
     ["recover", account.id, "POST", `/api/v1/accounts/${account.id}/recover`, 200, undefined],
+    ["grantAdministrator", account.id, "PUT", `/api/v1/accounts/${account.id}/administrator`, 200, undefined],
+    ["revokeAdministrator", account.id, "DELETE", `/api/v1/accounts/${account.id}/administrator`, 200, undefined],
   ] as const)("%s", async (name, argument, method, path, status, body) => {
     const reply = name === "list" ? { accounts: [account] } : issued;
     const { fetcher, api } = apiReturning(Response.json(reply, { status }));
@@ -44,6 +47,30 @@ describe("accounts api", () => {
     const [url, init] = fetcher.mock.calls[0];
     expect(url).toBe(`/api/v1/accounts/${account.id}`);
     expect(init).toMatchObject({ method: "PATCH", body: '{"username":"test-renamed"}' });
+  });
+
+  it("sets the email with PUT and removes it with DELETE", async () => {
+    const path = `/api/v1/accounts/${account.id}/email`;
+    const set = apiReturning(Response.json(account));
+    await set.api.setEmail(account.id, { email: "test-member@example.test" });
+    expect(set.fetcher.mock.calls[0][0]).toBe(path);
+    expect(set.fetcher.mock.calls[0][1]).toMatchObject({
+      method: "PUT",
+      body: '{"email":"test-member@example.test"}',
+    });
+
+    const removal = apiReturning(Response.json(account));
+    expect(await removal.api.removeEmail(account.id)).toEqual({ ok: true, value: account });
+    expect(removal.fetcher.mock.calls[0][0]).toBe(path);
+    expect(removal.fetcher.mock.calls[0][1]).toMatchObject({ method: "DELETE" });
+    expect(removal.fetcher.mock.calls[0][1]?.body).toBeUndefined();
+  });
+
+  it("maps a taken email", async () => {
+    const reply = Response.json({ error: "email_taken" }, { status: 409 });
+    const { api } = apiReturning(reply);
+    const request = { email: "test-member@example.test" };
+    expect(await api.setEmail(account.id, request)).toEqual({ ok: false, error: "email_taken" });
   });
 
   it("maps a refused self-disable", async () => {

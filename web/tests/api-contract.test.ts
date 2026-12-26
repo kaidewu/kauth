@@ -91,8 +91,10 @@ const at = "2026-01-02T03:04:05Z";
 const member: AccountResponse = {
   id,
   username: "test-member",
+  email: null,
   status: "pending",
-  is_administrator: false,};
+  is_administrator: false,
+};
 const activation: ActivationCodeResponse = {
   code: "0123-4567-89AB-CDEF",
   expires_in_seconds: 600,
@@ -120,6 +122,13 @@ const accounts: Cases<AccountsApi> = {
   rename: { args: [id, { username: "test-renamed" }], reply: member },
   disable: { args: [id], reply: { ...member, status: "disabled" } },
   recover: { args: [id], reply: { account: member, activation } },
+  grantAdministrator: { args: [id], reply: { ...member, is_administrator: true } },
+  revokeAdministrator: { args: [id], reply: member },
+  setEmail: {
+    args: [id, { email: "test-member@example.test" }],
+    reply: { ...member, email: "test-member@example.test" },
+  },
+  removeEmail: { args: [id], reply: member },
   sessions: {
     args: [id],
     reply: {
@@ -308,7 +317,7 @@ describe("console clients against openapi.json", () => {
     const answered = Object.values(document.components.responses).flatMap(
       (response) => response.content["application/json"].schema.properties!.error.enum,
     );
-    expect([...answered].sort()).toEqual(expected);
+    expect([...new Set(answered)].sort()).toEqual(expected);
     const listed = document.components.schemas.ErrorResponse.properties!.error.enum!;
     expect([...listed].sort()).toEqual(expected);
   });

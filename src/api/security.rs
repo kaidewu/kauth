@@ -66,6 +66,10 @@ fn route_label(path: &str) -> &'static str {
         "account_disable"
     } else if path.starts_with("/api/v1/accounts/") && path.ends_with("/recover") {
         "account_recover"
+    } else if path.starts_with("/api/v1/accounts/") && path.ends_with("/administrator") {
+        "account_administrator"
+    } else if path.starts_with("/api/v1/accounts/") && path.ends_with("/email") {
+        "account_email"
     } else if path.starts_with("/api/v1/accounts/") && path.ends_with("/sessions") {
         "account_sessions"
     } else if path.starts_with("/api/v1/accounts/") && path.contains("/sessions/") {
@@ -191,6 +195,11 @@ mod tests {
             "account_disable"
         );
         assert_eq!(route_label("/api/v1/accounts/x/recover"), "account_recover");
+        assert_eq!(route_label("/api/v1/accounts/x/email"), "account_email");
+        assert_eq!(
+            route_label("/api/v1/accounts/x/administrator"),
+            "account_administrator"
+        );
         assert_eq!(
             route_label("/api/v1/accounts/x/sessions"),
             "account_sessions"

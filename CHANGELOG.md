@@ -14,8 +14,29 @@ A change to the chart alone raises only `version` in `Chart.yaml`: no new applic
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
+### Added
+
+- Applications can send the client secret in the body of the token request (`client_secret_post`), as well
+  as in the `Authorization` header.
+- Administrators can give the administrator role to other active accounts, and remove it, from the console
+  and the management API. The first administrator keeps the role and cannot be disabled, because recovery
+  from the command line needs that account.
+- Applications can ask for the `profile`, `email` and `groups` scopes. The ID token then has the username, the
+  email, or the person's groups that are allowed on that application.
+- Accounts can have an email, which only an administrator writes, from the console or the management API.
+- Applications can ask for `offline_access` and renew the ID token with a refresh token. Kauth checks the
+  session, the account and the groups on every renewal, and refused ones are security events.
+- Guide to connect Grafana, Argo CD and Home Assistant.
+- Every ID token has `sid`, a reference of the Kauth session, and the token response states the granted `scope`.
+
 ### Changed
 
+- **Check before upgrading:** an application that already asks for `profile`, `email` or `groups` starts to receive
+  them, so the role mappings it already has can start to apply. One that asks for `offline_access` receives a refresh
+  token.
+- A token request that repeats `scope` or `refresh_token` is refused with `invalid_request`.
 - Chart 0.1.1 no longer requires `image.digest`. Without it, the image tag is the chart's `appVersion`.
 - Chart 0.1.2 adds `ingress.enabled`. Set it to `false` to install without an `Ingress`.
 

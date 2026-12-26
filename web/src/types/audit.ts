@@ -19,7 +19,11 @@ export type AuditOperation =
   | "application_group_add"
   | "application_group_remove"
   | "application_access"
-  | "token_exchange";
+  | "token_exchange"
+  | "administrator_grant"
+  | "administrator_revoke"
+  | "account_email_change"
+  | "token_renewal";
 
 export interface AuditEventResponse {
   id: number;

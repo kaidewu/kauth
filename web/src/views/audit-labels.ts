@@ -22,4 +22,8 @@ export const AUDIT_LABELS: Record<AuditOperation, string> = {
   application_group_remove: "Group removed from application",
   application_access: "Application access",
   token_exchange: "Token exchange",
+  administrator_grant: "Administrator role given",
+  administrator_revoke: "Administrator role removed",
+  account_email_change: "Account email changed",
+  token_renewal: "Access renewal",
 };

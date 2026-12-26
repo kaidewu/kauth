@@ -3,8 +3,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::domain::{
-    BrowserToken, ClientCredentials, IdentityGrant, PublicOrigin, SigningKey, TokenError,
-    TokenPurpose, TokenRequest,
+    AuditReason, BrowserToken, ClientCredentials, Email, GrantRequest, IdentityGrant, PublicOrigin,
+    RenewalRejection, SigningKey, TokenError, TokenPurpose,
 };
 use crate::schemas::{IdTokenClaims, TokenResponse};
 use crate::storage::{Dependencies, DependencyError, ExchangeDecision, SharedDependencies};
@@ -63,37 +63,68 @@ impl TokenService {
         }
         let request = form
             .ok_or(TokenError::InvalidRequest)
-            .and_then(|body| TokenRequest::parse(body, application_id))
+            .and_then(|body| GrantRequest::parse(body, &credentials))
             .map_err(|error| {
                 tracing::info!(event = "token_request_invalid", error = error.as_str());
                 TokenFailure::Refused(error)
             })?;
         // Before the exchange, so that a failure does not spend the code.
         let access_token = BrowserToken::generate().map_err(|_| internal())?;
-        let code_hash = request
-            .code
-            .as_ref()
-            .map(|code| code.hash(TokenPurpose::AuthorizationCode));
-        let decision = deps
-            .postgres
-            .exchange_code(application_id, code_hash.as_ref(), &request)
-            .await
-            .map_err(unavailable("postgres"))?;
+        let (grant_type, decision, refresh_token) = match request {
+            GrantRequest::Code(request) => {
+                let refresh_token = BrowserToken::generate().map_err(|_| internal())?;
+                let code_hash = request
+                    .code
+                    .as_ref()
+                    .map(|code| code.hash(TokenPurpose::AuthorizationCode));
+                let decision = deps
+                    .postgres
+                    .exchange_code(
+                        application_id,
+                        code_hash.as_ref(),
+                        &request,
+                        &refresh_token.hash(TokenPurpose::RefreshToken),
+                    )
+                    .await;
+                ("authorization_code", decision, Some(refresh_token))
+            }
+            GrantRequest::Renewal(request) => {
+                let token_hash = request
+                    .token
+                    .as_ref()
+                    .map(|token| token.hash(TokenPurpose::RefreshToken));
+                let scope = request.scope.as_deref();
+                let decision = deps
+                    .postgres
+                    .renew(application_id, token_hash.as_ref(), scope)
+                    .await;
+                ("refresh_token", decision, None)
+            }
+        };
+        let decision = decision.map_err(unavailable("postgres"))?;
         let grant = match decision {
             ExchangeDecision::Granted(grant) => grant,
             ExchangeDecision::Refused { account_id, reason } => {
                 tracing::info!(
                     event = "token_refused",
+                    grant_type,
                     reason = reason.as_str(),
                     account_id = account_id.map(tracing::field::display),
                     application_id = %application_id
                 );
-                return Err(TokenFailure::Refused(TokenError::InvalidGrant));
+                let error = match reason {
+                    AuditReason::Renewal(RenewalRejection::ScopeNotGranted) => {
+                        TokenError::InvalidScope
+                    }
+                    _ => TokenError::InvalidGrant,
+                };
+                return Err(TokenFailure::Refused(error));
             }
         };
         let id_token = self.id_token(application_id, &grant)?;
         tracing::info!(
             event = "token_issued",
+            grant_type,
             account_id = %grant.account_id,
             application_id = %application_id
         );
@@ -102,6 +133,10 @@ impl TokenService {
             token_type: "Bearer",
             expires_in: grant.expires_at - grant.issued_at,
             id_token,
+            scope: grant.scopes.to_string(),
+            refresh_token: refresh_token
+                .filter(|_| grant.scopes.offline_access)
+                .map(|token| token.expose()),
         })
     }
 
@@ -110,6 +145,8 @@ impl TokenService {
         application_id: Uuid,
         grant: &IdentityGrant,
     ) -> Result<String, TokenFailure> {
+        let username = grant.scopes.profile.then(|| grant.username.as_str());
+        let email = grant.email.as_ref().filter(|_| grant.scopes.email);
         let claims = IdTokenClaims {
             iss: self.origin.issuer(),
             sub: grant.account_id.to_string(),
@@ -118,6 +155,15 @@ impl TokenService {
             iat: grant.issued_at,
             auth_time: grant.auth_time,
             nonce: grant.nonce.as_deref(),
+            sid: grant.session_id.to_string(),
+            preferred_username: username,
+            name: username,
+            email: email.map(Email::as_str),
+            email_verified: email.map(|_| true),
+            groups: grant
+                .scopes
+                .groups
+                .then(|| grant.groups.iter().map(|group| group.as_str()).collect()),
         };
         serde_json::to_vec(&claims)
             .ok()

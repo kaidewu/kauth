@@ -1,19 +1,15 @@
 mod common;
 
-use std::io::Write;
-use std::sync::{Arc, Mutex, OnceLock};
-
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode, header};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use common::http::{ORIGIN, assert_not_in_audit_api, redis_store, redis_url, router, text};
-use common::{TestDatabase, count, execute};
-use kauth::config::LogLevel;
+use common::{TestDatabase, captured_log, count, execute};
 use kauth::domain::{
     ActiveSession, ApplicationName, AuthorizationDecision, AuthorizationRequest, BrowserToken,
-    Callbacks, GroupName, TokenPurpose,
+    Callbacks, Email, GroupName, Scopes, TokenPurpose,
 };
 use kauth::storage::PostgresStore;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
@@ -42,31 +38,6 @@ struct Fixture {
     secret: String,
 }
 
-/// The production log filter, captured once for the whole binary.
-fn logs() -> Arc<Mutex<Vec<u8>>> {
-    static LOGS: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
-    LOGS.get_or_init(|| {
-        let buffer = Arc::new(Mutex::new(Vec::new()));
-        let sink = buffer.clone();
-        kauth::telemetry::init(LogLevel::Debug, move || Sink(sink.clone()));
-        buffer
-    })
-    .clone()
-}
-
-struct Sink(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log lock").extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 async fn open_session(raw: &mut PgConnection, account: Uuid) -> BrowserToken {
     let token = BrowserToken::generate().expect("token");
     sqlx::query("INSERT INTO sso_sessions (account_id, token_hash) VALUES ($1, $2)")
@@ -91,7 +62,7 @@ fn form(pairs: &[(&str, &str)]) -> String {
 impl Fixture {
     /// MEMBER is in the one group allowed on the one application.
     async fn new() -> Self {
-        logs();
+        captured_log();
         let database = TestDatabase::create().await;
         let store = database.store().await;
         store.migrate().await.expect("migrate");
@@ -142,8 +113,22 @@ impl Fixture {
         self.database.drop_database().await;
     }
 
+    async fn set_email(&self, account: Uuid, email: Option<&str>) {
+        let email = email.map(|raw| Email::parse(raw).expect("synthetic email"));
+        let changed = self
+            .store
+            .set_account_email(&self.acting, account, email.as_ref())
+            .await;
+        assert!(matches!(changed, Ok(Ok(_))), "{changed:?}");
+    }
+
     async fn code(&mut self, nonce: Option<&str>) -> (String, BrowserToken) {
         let session = open_session(&mut self.raw, MEMBER).await;
+        let code = self.code_for(&session, nonce, "openid").await;
+        (code, session)
+    }
+
+    async fn code_for(&self, session: &BrowserToken, nonce: Option<&str>, scope: &str) -> String {
         let code = BrowserToken::generate().expect("code");
         let request = AuthorizationRequest {
             application_id: self.application,
@@ -153,6 +138,7 @@ impl Fixture {
             code_challenge: Sha256::digest(VERIFIER).into(),
             prompt_none: false,
             max_age: None,
+            scopes: Scopes::parse(scope).expect("scope"),
         };
         let hash = code.hash(TokenPurpose::AuthorizationCode);
         let decision = self
@@ -160,7 +146,23 @@ impl Fixture {
             .authorize(&session.hash(TokenPurpose::Session), &request, &hash)
             .await;
         assert_eq!(decision, Ok(AuthorizationDecision::Granted));
-        (code.expose(), session)
+        code.expose()
+    }
+
+    /// The token answer to `request` and the verified claims of its ID token.
+    async fn exchanged(&self, request: &str) -> (Value, Value) {
+        let answer = issued(self.post(request).await).await;
+        let id_token = answer["id_token"].as_str().expect("id token");
+        let claims = claims(&self.router, id_token).await;
+        (answer, claims)
+    }
+
+    /// The refresh token of an exchange with `scope`, and the claims of its ID token.
+    async fn refresh_token(&self, session: &BrowserToken, scope: &str) -> (String, Value) {
+        let code = self.code_for(session, None, scope).await;
+        let (answer, claims) = self.exchanged(&body(&code, "", "")).await;
+        let token = answer["refresh_token"].as_str().expect("refresh token");
+        (token.to_owned(), claims)
     }
 
     fn authorization(&self) -> String {
@@ -284,7 +286,15 @@ async fn the_id_token_states_exactly_the_authorization() {
         let claims = claims(&fixture.router, id_token).await;
         let iat = claims["iat"].as_i64().expect("iat");
         assert!((before..=before + 5).contains(&iat));
+        let sid: String = sqlx::query_scalar(
+            "SELECT session_id::text FROM authorization_codes WHERE code_hash = $1",
+        )
+        .bind(hash.as_slice())
+        .fetch_one(&mut fixture.raw)
+        .await
+        .expect("sid");
         let mut expected = json!({
+            "sid": sid,
             "iss": ORIGIN,
             "sub": MEMBER.to_string(),
             "aud": fixture.application.to_string(),
@@ -305,9 +315,138 @@ async fn the_id_token_states_exactly_the_authorization() {
                 "token_type": "Bearer",
                 "expires_in": decided + 300 - iat,
                 "id_token": id_token,
+                "scope": "openid",
             })
         );
     }
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn each_scope_adds_only_its_own_claims() {
+    let mut fixture = Fixture::new().await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let address = "test-member@example.com";
+    let scopes = [
+        ("openid", false, false, false),
+        ("openid profile", true, false, false),
+        ("openid email", false, true, false),
+        ("openid groups", false, false, true),
+        ("openid profile groups", true, false, true),
+        ("openid profile email groups", true, true, true),
+    ];
+    let cases = [None, Some(address)]
+        .into_iter()
+        .flat_map(|stored| scopes.map(|scope| (stored, scope)));
+    for (stored, (scope, profile, email, groups)) in cases {
+        fixture.set_email(MEMBER, stored).await;
+        let code = fixture.code_for(&session, None, scope).await;
+        let (answer, claims) = fixture.exchanged(&body(&code, "", "")).await;
+        assert_eq!(answer["scope"], scope);
+        let mut expected = json!({
+            "iss": ORIGIN,
+            "sub": MEMBER.to_string(),
+            "aud": fixture.application.to_string(),
+            "exp": claims["exp"],
+            "iat": claims["iat"],
+            "auth_time": claims["auth_time"],
+            "sid": claims["sid"],
+        });
+        if profile {
+            expected["preferred_username"] = json!("test-member");
+            expected["name"] = json!("test-member");
+        }
+        if let (true, Some(address)) = (email, stored) {
+            expected["email"] = json!(address);
+            expected["email_verified"] = json!(true);
+        }
+        if groups {
+            expected["groups"] = json!(["test-group"]);
+        }
+        assert_eq!(claims, expected, "{scope} {stored:?}");
+    }
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn an_address_that_moves_keeps_each_subject() {
+    let mut fixture = Fixture::new().await;
+    let added = fixture
+        .store
+        .add_group_member(&fixture.acting, fixture.group, ADMIN)
+        .await;
+    assert_eq!(added, Ok(Ok(true)));
+    let first = open_session(&mut fixture.raw, MEMBER).await;
+    let second = open_session(&mut fixture.raw, ADMIN).await;
+    let address = "test-shared@example.com";
+    fixture.set_email(MEMBER, Some(address)).await;
+    fixture.set_email(MEMBER, None).await;
+    fixture.set_email(ADMIN, Some(address)).await;
+    for (session, subject, email) in [(&first, MEMBER, None), (&second, ADMIN, Some(address))] {
+        let code = fixture.code_for(session, None, "openid email").await;
+        let (_, claims) = fixture.exchanged(&body(&code, "", "")).await;
+        assert_eq!(claims["sub"], subject.to_string());
+        assert_eq!(claims.get("email"), email.map(|raw| json!(raw)).as_ref());
+        let verified = email.map(|_| json!(true));
+        assert_eq!(claims.get("email_verified"), verified.as_ref());
+    }
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn the_token_request_cannot_widen_the_scopes() {
+    let mut fixture = Fixture::new().await;
+    let (code, _) = fixture.code(None).await;
+    fixture
+        .set_email(MEMBER, Some("test-member@example.com"))
+        .await;
+    let widened = format!(
+        "{}&scope=openid+profile+email+groups+offline_access",
+        body(&code, "", "")
+    );
+    let (answer, claims) = fixture.exchanged(&widened).await;
+    assert_eq!(answer["scope"], "openid");
+    assert!(answer.get("refresh_token").is_none());
+    assert_eq!(count(&mut fixture.raw, "refresh_tokens").await, 0);
+    for claim in [
+        "preferred_username",
+        "name",
+        "email",
+        "email_verified",
+        "groups",
+    ] {
+        assert!(claims.get(claim).is_none(), "{claim}");
+    }
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn sid_names_the_session_and_nothing_that_opens_it() {
+    let mut fixture = Fixture::new().await;
+    let mut sids = Vec::new();
+    for _ in 0..2 {
+        let session = open_session(&mut fixture.raw, MEMBER).await;
+        let (row, cookie_hash): (String, String) = sqlx::query_as(
+            "SELECT id::text, encode(token_hash, 'hex') FROM sso_sessions WHERE token_hash = $1",
+        )
+        .bind(session.hash(TokenPurpose::Session).as_slice())
+        .fetch_one(&mut fixture.raw)
+        .await
+        .expect("session id");
+        for _ in 0..2 {
+            let code = fixture.code_for(&session, None, "openid").await;
+            let (_, claims) = fixture.exchanged(&body(&code, "", "")).await;
+            assert_eq!(claims["sid"], row.as_str());
+        }
+        assert_ne!(row, session.expose());
+        assert_ne!(row, cookie_hash);
+        sids.push(row);
+    }
+    assert_ne!(sids[0], sids[1]);
     fixture.drop_database().await;
 }
 
@@ -356,6 +495,29 @@ async fn a_client_without_valid_credentials_learns_and_writes_nothing() {
     let response = fixture.router.clone().oneshot(get).await;
     assert_eq!(response.expect("response").status(), StatusCode::NOT_FOUND);
 
+    // A secret in the form is checked too, and does not rescue a bad header.
+    let form_only = |secret: &str| {
+        let credentials = form(&[("client_id", &id), ("client_secret", secret)]);
+        format!("{}&{credentials}", body(&code, "", ""))
+    };
+    let bad_secret = BrowserToken::generate().expect("secret").expose();
+    for (headers, body) in [
+        (vec![form_type.clone()], form_only(&bad_secret)),
+        (vec![], form_only(&fixture.secret)),
+        (
+            vec![(authorization.clone(), wrong.as_str()), form_type.clone()],
+            form_only(&fixture.secret),
+        ),
+        (
+            vec![(authorization.clone(), bearer.as_str()), form_type.clone()],
+            form_only(&fixture.secret),
+        ),
+    ] {
+        let response = fixture.send(&headers, &body).await;
+        assert_error(response, "invalid_client").await;
+    }
+    assert_eq!(fixture.audit_count().await, rows);
+
     // The code survived all of it, and a `%2D` in the client id is decoded.
     let encoded = basic(&id.replace('-', "%2D"), &fixture.secret);
     let headers = [
@@ -367,6 +529,27 @@ async fn a_client_without_valid_credentials_learns_and_writes_nothing() {
         (header::ORIGIN, "https://other.example"),
     ];
     issued(fixture.send(&headers, &body(&code, "", "")).await).await;
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_client_can_send_its_secret_in_the_form() {
+    let mut fixture = Fixture::new().await;
+    let (code, _) = fixture.code(None).await;
+    let id = fixture.application.to_string();
+    let credentials = form(&[("client_id", &id), ("client_secret", &fixture.secret)]);
+    let headers = [(header::CONTENT_TYPE, FORM)];
+    let without_verifier = format!("{}&{credentials}", body(&code, "code_verifier", ""));
+    let response = fixture.send(&headers, &without_verifier).await;
+    assert_error(response, "invalid_request").await;
+    let valid = format!("{}&{credentials}", body(&code, "", ""));
+    issued(fixture.send(&headers, &valid).await).await;
+
+    let log = captured_log().lock().expect("log lock").clone();
+    let log = String::from_utf8(log).expect("utf-8");
+    assert!(!log.contains(&fixture.secret));
+    assert!(!fixture.audit().await.contains(&fixture.secret));
     fixture.drop_database().await;
 }
 
@@ -456,9 +639,19 @@ async fn refusals_answer_as_the_table_says() {
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
 async fn neither_the_log_nor_the_audit_holds_secrets() {
     let mut fixture = Fixture::new().await;
-    let (code, _) = fixture.code(Some(NONCE)).await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let address = "test-secret@example.com";
+    fixture.set_email(MEMBER, Some(address)).await;
+    let code = fixture
+        .code_for(&session, Some(NONCE), "openid profile email groups")
+        .await;
     let answer = issued(fixture.post(&body(&code, "", "")).await).await;
     assert_error(fixture.post(&body(&code, "", "")).await, "invalid_grant").await;
+    let offline = "openid profile email groups offline_access";
+    let (refresh, _) = fixture.refresh_token(&session, offline).await;
+    let renewed = issued(fixture.post(&renewal(&refresh)).await).await;
+    let wide = format!("{}&scope=openid+canary-scope", renewal(&refresh));
+    assert_error(fixture.post(&wide).await, "invalid_scope").await;
     let wrong = body(&code, "grant_type", "password");
     assert_error(fixture.post(&wrong).await, "unsupported_grant_type").await;
     let rows = fixture.audit_count().await;
@@ -466,7 +659,8 @@ async fn neither_the_log_nor_the_audit_holds_secrets() {
     assert_error(unauthenticated, "invalid_client").await;
     assert_eq!(fixture.audit_count().await, rows);
 
-    let log = String::from_utf8(logs().lock().expect("log lock").clone()).expect("utf-8");
+    let log = captured_log().lock().expect("log lock").clone();
+    let log = String::from_utf8(log).expect("utf-8");
     let application = fixture.application.to_string();
     let member = MEMBER.to_string();
     for event in [
@@ -482,8 +676,30 @@ async fn neither_the_log_nor_the_audit_holds_secrets() {
     ] {
         assert!(log.contains(event), "{event}");
     }
+    // The log is shared by the whole binary, so the lines are those of this application.
+    for event in ["token_issued", "token_refused"] {
+        let renewal_line = log.lines().any(|line| {
+            [
+                application.as_str(),
+                event,
+                "grant_type",
+                "\"refresh_token\"",
+            ]
+            .iter()
+            .all(|part| line.contains(part))
+        });
+        assert!(renewal_line, "{event}");
+    }
     let audit = fixture.audit().await;
     assert!(audit.contains("token_exchange"));
+    assert!(audit.contains("token_renewal") && audit.contains("scope_not_granted"));
+    let refresh_hash: String = sqlx::query_scalar(
+        "SELECT encode(token_hash, 'hex') FROM refresh_tokens WHERE application_id = $1",
+    )
+    .bind(fixture.application)
+    .fetch_one(&mut fixture.raw)
+    .await
+    .expect("refresh token hash");
     let authorization = fixture.authorization();
     let basic = authorization.trim_start_matches("Basic ");
     for (index, secret) in [
@@ -494,6 +710,14 @@ async fn neither_the_log_nor_the_audit_holds_secrets() {
         basic,
         answer["access_token"].as_str().expect("access token"),
         answer["id_token"].as_str().expect("id token"),
+        "test-member",
+        "test-group",
+        address,
+        refresh.as_str(),
+        refresh_hash.as_str(),
+        "canary-scope",
+        renewed["access_token"].as_str().expect("access token"),
+        renewed["id_token"].as_str().expect("id token"),
     ]
     .into_iter()
     .enumerate()
@@ -517,9 +741,222 @@ async fn neither_the_log_nor_the_audit_holds_secrets() {
         answer["access_token"].as_str().expect("access token"),
         answer["id_token"].as_str().expect("id token"),
         "app-one.kauth.test",
+        address,
+        refresh.as_str(),
+        refresh_hash.as_str(),
+        "canary-scope",
+        renewed["access_token"].as_str().expect("access token"),
+        renewed["id_token"].as_str().expect("id token"),
     ];
     let (router, raw) = (&fixture.router, &mut fixture.raw);
     assert_not_in_audit_api(router, raw, "token_exchange", &secrets).await;
+    assert_not_in_audit_api(router, raw, "token_renewal", &secrets).await;
+    fixture.drop_database().await;
+}
+
+fn renewal(token: &str) -> String {
+    form(&[("grant_type", "refresh_token"), ("refresh_token", token)])
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn offline_access_gives_a_refresh_token_that_renews() {
+    let mut fixture = Fixture::new().await;
+    let (code, session) = fixture.code(None).await;
+    let answer = issued(fixture.post(&body(&code, "", "")).await).await;
+    assert!(answer.get("refresh_token").is_none());
+    assert_eq!(count(&mut fixture.raw, "refresh_tokens").await, 0);
+
+    let scope = "openid offline_access";
+    let code = fixture.code_for(&session, Some(NONCE), scope).await;
+    let (answer, first) = fixture.exchanged(&body(&code, "", "")).await;
+    let refresh = answer["refresh_token"].as_str().expect("refresh token");
+    let token = BrowserToken::parse(refresh).expect("form");
+    assert_eq!(
+        answer,
+        json!({
+            "access_token": answer["access_token"],
+            "token_type": "Bearer",
+            "expires_in": first["exp"].as_i64().unwrap() - first["iat"].as_i64().unwrap(),
+            "id_token": answer["id_token"],
+            "scope": scope,
+            "refresh_token": refresh,
+        })
+    );
+    let stored: String = sqlx::query_scalar("SELECT r::text FROM refresh_tokens r")
+        .fetch_one(&mut fixture.raw)
+        .await
+        .expect("row");
+    assert!(!stored.contains(refresh), "{stored}");
+    let hashed: bool = sqlx::query_scalar("SELECT token_hash = $1 FROM refresh_tokens")
+        .bind(token.hash(TokenPurpose::RefreshToken).as_slice())
+        .fetch_one(&mut fixture.raw)
+        .await
+        .expect("hash");
+    assert!(hashed);
+
+    // Few scopes: the renewal adds no claim of a scope that was not granted.
+    fixture
+        .set_email(MEMBER, Some("test-member@example.com"))
+        .await;
+    let (renewed, claims) = fixture.exchanged(&renewal(refresh)).await;
+    assert_eq!(
+        renewed,
+        json!({
+            "access_token": renewed["access_token"],
+            "token_type": "Bearer",
+            "expires_in": 300,
+            "id_token": renewed["id_token"],
+            "scope": scope,
+        })
+    );
+    assert_ne!(renewed["access_token"], answer["access_token"]);
+    let iat = claims["iat"].as_i64().expect("iat");
+    assert_eq!(
+        claims,
+        json!({
+            "iss": ORIGIN,
+            "sub": MEMBER.to_string(),
+            "aud": fixture.application.to_string(),
+            "exp": iat + 300,
+            "iat": iat,
+            "auth_time": first["auth_time"],
+            "sid": first["sid"],
+        })
+    );
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_renewal_reads_scope_and_parameters_as_the_table_says() {
+    let mut fixture = Fixture::new().await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    fixture
+        .set_email(MEMBER, Some("test-member@example.com"))
+        .await;
+    let all = "openid profile email groups offline_access";
+    let (token, _) = fixture.refresh_token(&session, all).await;
+    let valid = renewal(&token);
+    let unused = fixture.code_for(&session, None, "openid").await;
+    let with_code = body(&unused, "redirect_uri", "https://app-two.kauth.test/cb")
+        .replace("authorization_code", "refresh_token");
+
+    for extra in [
+        "",
+        "&scope=",
+        "&scope=%20",
+        "&scope=openid",
+        "&scope=profile",
+        "&scope=offline_access+groups+email+profile+openid+openid",
+    ] {
+        // A narrower scope narrows neither the answer nor the claims.
+        let (answer, claims) = fixture.exchanged(&format!("{valid}{extra}")).await;
+        assert_eq!(answer["scope"], all, "{extra}");
+        assert!(answer.get("refresh_token").is_none());
+        assert_eq!(claims["name"], "test-member", "{extra}");
+        assert_eq!(claims["email"], "test-member@example.com", "{extra}");
+        assert_eq!(claims["groups"], json!(["test-group"]), "{extra}");
+        assert!(claims.get("nonce").is_none());
+    }
+    // The parameters of the other grant are ignored, and the code stays usable.
+    issued(
+        fixture
+            .post(&format!("{with_code}&refresh_token={token}"))
+            .await,
+    )
+    .await;
+
+    let other = Uuid::nil();
+    for (bad, error) in [
+        (format!("{valid}&scope=openid+unknown"), "invalid_scope"),
+        (format!("{valid}&scope=openid%09profile"), "invalid_scope"),
+        (
+            format!("{valid}&scope=openid&scope=openid"),
+            "invalid_request",
+        ),
+        (format!("{valid}&refresh_token={token}"), "invalid_request"),
+        (format!("{valid}&code=a&code=a"), "invalid_request"),
+        (
+            format!("{valid}&redirect_uri=a&redirect_uri=a"),
+            "invalid_request",
+        ),
+        (format!("{valid}&client_id={other}"), "invalid_request"),
+        (renewal(""), "invalid_request"),
+        (format!("refresh_token={token}"), "invalid_request"),
+        (
+            format!("{}&scope=a&scope=a", body(&unused, "", "")),
+            "invalid_request",
+        ),
+        (
+            format!("{}&refresh_token=a&refresh_token=a", body(&unused, "", "")),
+            "invalid_request",
+        ),
+        (renewal("canary-malformed"), "invalid_grant"),
+    ] {
+        assert_error(fixture.post(&bad).await, error).await;
+    }
+    let exchange = format!("{}&refresh_token={token}", body(&unused, "", ""));
+    issued(fixture.post(&exchange).await).await;
+
+    // The claim of a removed address goes with it.
+    fixture.set_email(MEMBER, None).await;
+    let (_, claims) = fixture.exchanged(&valid).await;
+    assert!(claims.get("email").is_none() && claims.get("email_verified").is_none());
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_renewal_needs_the_client_that_got_the_token() {
+    let mut fixture = Fixture::new().await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let (token, _) = fixture
+        .refresh_token(&session, "openid offline_access")
+        .await;
+    let secret = BrowserToken::generate().expect("secret");
+    let name = ApplicationName::parse("test-notes").expect("synthetic application name");
+    let callbacks = Callbacks::parse(&[CALLBACK]).expect("synthetic callbacks");
+    let hash = secret.hash(TokenPurpose::ClientSecret);
+    let registered = fixture
+        .store
+        .register_application(&fixture.acting, &name, &callbacks, &hash)
+        .await;
+    let other = registered.expect("register").expect("accepted").id;
+    let id = fixture.application.to_string();
+    let other = basic(&other.to_string(), &secret.expose());
+    let wrong = basic(&id, &secret.expose());
+
+    let rows = fixture.audit_count().await;
+    for authorization in [None, Some(wrong.as_str())] {
+        let mut headers = vec![(header::CONTENT_TYPE, FORM)];
+        headers.extend(authorization.map(|value| (header::AUTHORIZATION, value)));
+        let response = fixture.send(&headers, &renewal(&token)).await;
+        assert_error(response, "invalid_client").await;
+    }
+    assert_eq!(fixture.audit_count().await, rows);
+
+    // Another application cannot tell the token from one that never existed.
+    let headers = [
+        (header::AUTHORIZATION, other.as_str()),
+        (header::CONTENT_TYPE, FORM),
+    ];
+    let never = BrowserToken::generate().expect("token").expose();
+    let mut answers = Vec::new();
+    for token in [&token, &never] {
+        let response = fixture.send(&headers, &renewal(token)).await;
+        let (parts, body) = response.into_parts();
+        let body = text(Response::new(body)).await;
+        answers.push((parts.status, format!("{:?}", parts.headers), body));
+    }
+    assert_eq!(answers[0].0, StatusCode::BAD_REQUEST);
+    assert_eq!(answers[0].2, r#"{"error":"invalid_grant"}"#);
+    assert_eq!(answers[0], answers[1]);
+
+    let credentials = form(&[("client_id", &id), ("client_secret", &fixture.secret)]);
+    let posted = format!("{}&{credentials}", renewal(&token));
+    let headers = [(header::CONTENT_TYPE, FORM)];
+    issued(fixture.send(&headers, &posted).await).await;
     fixture.drop_database().await;
 }
 

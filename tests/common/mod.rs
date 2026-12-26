@@ -7,15 +7,43 @@ pub mod http;
 pub mod service;
 pub mod signing_key;
 
+use std::io::Write;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::sync::{Arc, Mutex, OnceLock};
 
+use kauth::config::LogLevel;
 use kauth::domain::SecretUrl;
 use kauth::storage::PostgresStore;
 use sqlx::postgres::PgConnectOptions;
 use sqlx::{ConnectOptions, Connection, PgConnection};
 use url::Url;
 use uuid::Uuid;
+
+struct Sink(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().expect("log lock").extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The production log filter at `debug`, captured once for the whole binary.
+pub fn captured_log() -> Arc<Mutex<Vec<u8>>> {
+    static LOG: OnceLock<Arc<Mutex<Vec<u8>>>> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let sink = buffer.clone();
+        kauth::telemetry::init(LogLevel::Debug, move || Sink(sink.clone()));
+        buffer
+    })
+    .clone()
+}
 
 pub struct TestDatabase {
     name: String,
@@ -135,7 +163,8 @@ pub async fn account_audit_rows(conn: &mut PgConnection) -> Vec<ActorAuditRow> {
     sqlx::query_as(
         "SELECT operation, outcome, actor_kind, actor_account_id, target_account_id, reason \
          FROM audit_events WHERE operation IN ('account_create', 'enrollment_code_issue', \
-         'account_rename', 'account_disable', 'account_recover') ORDER BY id",
+         'account_rename', 'account_disable', 'account_recover', 'administrator_grant', \
+         'administrator_revoke', 'account_email_change') ORDER BY id",
     )
     .fetch_all(conn)
     .await
@@ -241,7 +270,7 @@ pub async fn access_audit_rows(conn: &mut PgConnection) -> Vec<AccessAuditRow> {
         "SELECT operation, outcome, actor_kind, actor_account_id, target_account_id, \
          application_id, group_id, reason FROM audit_events WHERE operation IN \
          ('application_group_add', 'application_group_remove', 'application_access', \
-         'token_exchange') ORDER BY id",
+         'token_exchange', 'token_renewal') ORDER BY id",
     )
     .fetch_all(conn)
     .await

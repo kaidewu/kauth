@@ -6,9 +6,14 @@ export interface RenameAccountRequest {
   username: string;
 }
 
+export interface SetEmailRequest {
+  email: string;
+}
+
 export interface AccountResponse {
   id: string;
   username: string;
+  email: string | null;
   status: "pending" | "active" | "disabled";
   is_administrator: boolean;
 }

@@ -12,6 +12,7 @@ const ended = () => new Response(null, { status: 204 });
 const member = {
   id: "00000000-0000-0000-0000-000000000002",
   username: "test-member",
+  email: null,
   status: "pending",
   is_administrator: false,
 };
@@ -35,6 +36,9 @@ function setup(...replies: (Response | Error)[]) {
     closeDialogs: vi.fn(),
     showSessions: vi.fn(),
     focusRecord: vi.fn(),
+    openEmail: vi.fn(),
+    showEmailMessage: vi.fn(),
+    emailOpen: vi.fn(() => true),
   };
   const flow = createConsoleFlow({
     api: createSessionApi(fetcher),
@@ -415,14 +419,50 @@ describe("console rename and disable", () => {
   });
 
   it.each([
-    ["pending", "test-member", false, ["new-code", "rename", "disable"]],
-    ["active", "test-member", false, ["rename", "recover", "disable"]],
-    ["active", "test-other-admin", true, ["rename", "recover", "disable"]],
-    ["disabled", "test-member", false, ["rename"]],
-    ["active", "test-admin", true, ["rename"]],
+    ["pending", "test-member", false, ["new-code", "rename", "edit-email", "disable"]],
+    ["active", "test-member", false, ["rename", "edit-email", "make-admin", "recover", "disable"]],
+    ["active", "test-other-admin", true, ["rename", "edit-email", "remove-admin", "recover", "disable"]],
+    ["disabled", "test-member", false, ["rename", "edit-email"]],
+    ["active", "test-admin", true, ["rename", "edit-email"]],
   ] as const)("offers %s %s its row actions", (status, username, is_administrator, actions) => {
     const account: AccountResponse = { ...member, status, username, is_administrator };
     expect(rowActions(account, "test-admin")).toEqual(actions);
+  });
+});
+
+describe("console administrator role", () => {
+  const PATH = `/api/v1/accounts/${member.id}/administrator`;
+  const LIST = "GET /api/v1/accounts";
+  const requests = (page: ReturnType<typeof setup>) =>
+    page.fetcher.mock.calls.map(([url, init]) => `${init?.method} ${String(url)}`);
+
+  it.each([
+    ["grantAdministrator", "PUT", "role_granted"],
+    ["revokeAdministrator", "DELETE", "role_removed"],
+  ] as const)("%s reports every outcome and never resends", async (change, method, done) => {
+    const sent = `${method} ${PATH}`;
+    const SESSION = "GET /api/v1/session";
+    for (const [replies, notice, expected] of [
+      [[Response.json(member), listed()], done, [sent, LIST]],
+      [[Response.json(member), refused(503, "unavailable")], `${done}_stale`, [sent, LIST]],
+      [[refused(409, "account_not_active"), listed()], "account_not_active", [sent, LIST]],
+      [[refused(409, "cannot_remove_own_role")], "cannot_remove_own_role", [sent]],
+      [
+        [refused(409, "initial_administrator_protected")],
+        "initial_administrator_protected",
+        [sent],
+      ],
+      [[new TypeError(), admin(), listed()], "outcome_unknown", [sent, SESSION, LIST]],
+    ] as const) {
+      const page = setup(...replies);
+      await page.flow[change](member.id);
+      expect(requests(page)).toEqual(expected);
+      expect(page.view.show).toHaveBeenLastCalledWith({ name: notice }, true);
+      expect(CONSOLE_MESSAGES[notice]).not.toBe("");
+    }
+    const page = setup(refused(403, "forbidden"));
+    await page.flow[change](member.id);
+    expect(page.navigate).toHaveBeenCalledExactlyOnceWith("/");
   });
 });
 
@@ -490,4 +530,106 @@ describe("console recovery", () => {
     expect(page.view.showAccounts).not.toHaveBeenCalled();
     expect(page.navigate).not.toHaveBeenCalled();
   });
+});
+
+describe("console email", () => {
+  const PATH = `/api/v1/accounts/${member.id}/email`;
+  const LIST = "GET /api/v1/accounts";
+  const SESSION = "GET /api/v1/session";
+  const address = "test-member@example.test";
+  const account: AccountResponse = { ...member, status: "active", email: null };
+  const saved = () => Response.json({ ...account, email: address });
+  const requests = (page: ReturnType<typeof setup>) =>
+    page.fetcher.mock.calls.map(([url, init]) => `${init?.method} ${String(url)}`);
+
+  it.each([
+    [400, "invalid_request"],
+    [409, "email_taken"],
+  ] as const)("keeps the dialog and the sessions on %i %s", async (status, error) => {
+    const page = setup(refused(status, error), saved(), listed());
+    await page.flow.setEmail(member.id, address);
+    expect(requests(page)).toEqual([`PUT ${PATH}`]);
+    expect(page.view.show.mock.calls).toEqual([[{ name: "working" }], [{ name: "ready" }]]);
+    expect(page.view.showEmailMessage.mock.calls).toEqual([["working"], [error]]);
+    expect(page.view.closeDialogs).not.toHaveBeenCalled();
+    expect(page.view.showSessions).not.toHaveBeenCalled();
+    expect(page.view.showCode).not.toHaveBeenCalled();
+    // The page is free again: the corrected address goes out.
+    await page.flow.setEmail(member.id, address);
+    expect(page.view.show).toHaveBeenLastCalledWith({ name: "email_set" }, true);
+  });
+
+  it.each([
+    [400, "invalid_request", "email_invalid"],
+    [409, "email_taken", "email_taken"],
+  ] as const)("reports %i %s on the page when its dialog is closed", async (status, error, name) => {
+    const page = setup(refused(status, error));
+    page.view.emailOpen.mockReturnValue(false);
+    await page.flow.setEmail(member.id, address);
+    expect(page.view.show).toHaveBeenLastCalledWith({ name }, true);
+    expect(page.view.showEmailMessage.mock.calls).toEqual([["working"]]);
+    expect(CONSOLE_MESSAGES[name]).toMatch(/^Email not saved\./);
+  });
+
+  it.each([
+    [[saved(), listed()], "email_set", [`PUT ${PATH}`, LIST]],
+    [[saved(), refused(503, "unavailable")], "email_set_stale", [`PUT ${PATH}`, LIST]],
+    [[refused(404, "not_found"), listed()], "not_found", [`PUT ${PATH}`, LIST]],
+    [[refused(503, "unavailable")], "unavailable", [`PUT ${PATH}`]],
+    [[new TypeError(), admin(), listed()], "outcome_unknown", [`PUT ${PATH}`, SESSION, LIST]],
+  ] as const)("closes the dialog and reports %#", async (replies, notice, sent) => {
+    const page = setup(...replies);
+    await page.flow.setEmail(member.id, address);
+    expect(requests(page)).toEqual(sent);
+    expect(page.fetcher.mock.calls[0][1]?.body).toBe(JSON.stringify({ email: address }));
+    expect(page.view.closeDialogs).toHaveBeenCalled();
+    expect(page.view.show).toHaveBeenLastCalledWith({ name: notice }, true);
+    expect(CONSOLE_MESSAGES[notice]).not.toBe("");
+  });
+
+  it.each([anonymous(), refused(403, "forbidden")])("leaves when refused (%#)", async (reply) => {
+    const page = setup(reply);
+    await page.flow.setEmail(member.id, address);
+    expect(page.navigate).toHaveBeenCalledExactlyOnceWith("/");
+  });
+
+  it("removes the address", async () => {
+    const page = setup(Response.json(account), listed());
+    await page.flow.removeEmail(member.id);
+    expect(requests(page)).toEqual([`DELETE ${PATH}`, LIST]);
+    expect(page.view.show).toHaveBeenLastCalledWith({ name: "email_removed" }, true);
+  });
+
+  it.each([saved(), refused(409, "email_taken"), anonymous()])(
+    "drops the answer of a page that was hidden (%#)",
+    async (reply) => {
+      const page = setup(reply);
+      const answer = page.fetcher.getMockImplementation()!;
+      page.fetcher.mockImplementation((...args) => {
+        page.flow.hidden();
+        return answer(...args);
+      });
+      await page.flow.setEmail(member.id, address);
+      expect(page.view.show.mock.calls).toEqual([[{ name: "working" }]]);
+      expect(page.view.showEmailMessage.mock.calls).toEqual([["working"]]);
+      expect(page.navigate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([refused(409, "email_taken"), saved()])(
+    "opens no other email dialog and sends nothing else while waiting (%#)",
+    async (reply) => {
+      const page = setup(reply, listed());
+      const first = page.flow.setEmail(member.id, address);
+      // The first dialog was cancelled, and another account is picked.
+      page.flow.editEmail({ ...account, id: "other" });
+      const second = page.flow.setEmail("other", address);
+      const removal = page.flow.removeEmail("other");
+      expect(page.view.openEmail).not.toHaveBeenCalled();
+      await Promise.all([first, second, removal]);
+      expect(requests(page).filter((sent) => !sent.startsWith("GET"))).toEqual([`PUT ${PATH}`]);
+      page.flow.editEmail(account);
+      expect(page.view.openEmail).toHaveBeenCalledExactlyOnceWith(account);
+    },
+  );
 });

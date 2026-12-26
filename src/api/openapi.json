@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Kauth management API",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "description": "Account, group and application management and security event review. Every operation is for administrators, except the two on the session. A request that exceeds the time limit is answered 408, and a body declared larger than 16 KiB is answered 413; neither uses ErrorResponse."
   },
   "security": [{ "sessionCookie": [] }],
@@ -43,7 +43,7 @@
       "get": {
         "operationId": "listAuditEvents",
         "summary": "List security events, newest first, in pages of 50",
-        "description": "Names are the current names, not those at the time of the event. Access events (application_access, token_exchange) can be frequent. Reading is not audited.",
+        "description": "Names are the current names, not those at the time of the event. Access events (application_access, token_exchange) can be frequent. token_renewal holds only refusals: one for each refresh token and reason, and one an hour for unknown tokens of an application. Reading is not audited.",
         "parameters": [
           {
             "name": "before",
@@ -212,7 +212,7 @@
           "401": { "$ref": "#/components/responses/Unauthenticated" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
-          "409": { "$ref": "#/components/responses/CannotDisableSelf" },
+          "409": { "$ref": "#/components/responses/AccountNotDisableable" },
           "500": { "$ref": "#/components/responses/Internal" },
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
@@ -244,6 +244,131 @@
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/AccountNotRecoverable" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/administrator": {
+      "put": {
+        "operationId": "grantAdministrator",
+        "summary": "Give an active account the administrator role",
+        "description": "An administrator can manage every account, group and application. The role gives no access to applications. Repeating it succeeds. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account, now an administrator.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/AccountNotActive" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "revokeAdministrator",
+        "summary": "Remove the administrator role from an active account",
+        "description": "It takes effect on the next request of the account, and its sessions stay. The own role and the role of the initial administrator cannot be removed. Repeating it succeeds. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account, no longer an administrator.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/RoleNotRemovable" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/email": {
+      "put": {
+        "operationId": "setAccountEmail",
+        "summary": "Set or change the email of an account",
+        "description": "Works in every status. Applications that ask for the email scope receive the address as verified: Kauth does not check the mailbox. Repeating the same address succeeds. The security event holds no address.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/SetEmailRequest" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The account with the address.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/EmailTaken" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "removeAccountEmail",
+        "summary": "Remove the email of an account",
+        "description": "Frees the address for another account. Repeating it succeeds. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account without an address.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
           "500": { "$ref": "#/components/responses/Internal" },
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
@@ -600,6 +725,13 @@
           "properties": { "error": { "enum": ["username_taken"] } }
         } } }
       },
+      "EmailTaken": {
+        "description": "Another account already has this email, in any case.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["email_taken"] } }
+        } } }
+      },
       "AccountNotPending": {
         "description": "The account is active or disabled.",
         "content": { "application/json": { "schema": {
@@ -607,11 +739,11 @@
           "properties": { "error": { "enum": ["account_not_pending"] } }
         } } }
       },
-      "CannotDisableSelf": {
-        "description": "An administrator cannot disable their own account.",
+      "AccountNotDisableable": {
+        "description": "The account is the administrator's own, or belongs to the initial administrator, which the operator needs for recovery.",
         "content": { "application/json": { "schema": {
           "$ref": "#/components/schemas/ErrorResponse",
-          "properties": { "error": { "enum": ["cannot_disable_self"] } }
+          "properties": { "error": { "enum": ["cannot_disable_self", "initial_administrator_protected"] } }
         } } }
       },
       "AccountNotRecoverable": {
@@ -619,6 +751,20 @@
         "content": { "application/json": { "schema": {
           "$ref": "#/components/schemas/ErrorResponse",
           "properties": { "error": { "enum": ["account_not_recoverable"] } }
+        } } }
+      },
+      "AccountNotActive": {
+        "description": "The account is pending or disabled.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["account_not_active"] } }
+        } } }
+      },
+      "RoleNotRemovable": {
+        "description": "The account is not active, is the administrator's own, or belongs to the initial administrator.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["account_not_active", "cannot_remove_own_role", "initial_administrator_protected"] } }
         } } }
       },
       "GroupNameTaken": {
@@ -660,8 +806,9 @@
             "type": "string",
             "enum": [
               "invalid_request", "unauthenticated", "forbidden", "not_found",
-              "username_taken", "account_not_pending", "cannot_disable_self",
-              "account_not_recoverable", "group_name_taken", "application_name_taken",
+              "username_taken", "email_taken", "account_not_pending", "cannot_disable_self",
+              "account_not_recoverable", "account_not_active", "cannot_remove_own_role",
+              "initial_administrator_protected", "group_name_taken", "application_name_taken",
               "internal", "unavailable"
             ]
           }
@@ -684,7 +831,8 @@
           "account_disable", "passkey_add", "passkey_remove", "session_revoke", "account_recover",
           "group_create", "group_member_add", "group_member_remove", "application_register",
           "application_group_add", "application_group_remove", "application_access",
-          "token_exchange"
+          "token_exchange", "administrator_grant", "administrator_revoke", "account_email_change",
+          "token_renewal"
         ]
       },
       "AuditEventResponse": {
@@ -747,13 +895,26 @@
           }
         }
       },
+      "SetEmailRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["email"],
+        "properties": {
+          "email": {
+            "type": "string",
+            "description": "Surrounding whitespace is trimmed and ASCII letters are lowercased. The result must be ASCII, at most 254 characters, with one '@'. The local part is 1 to 64 characters of a-z, 0-9 and .!#$%&'*+/=?^_`{|}~- with no dot first, last or doubled. The domain is two or more labels of 1 to 63 characters of a-z, 0-9 and '-', with no hyphen first or last. An accented domain is written in its xn-- form. It must not be used by another account.",
+            "examples": ["test-member@example.com"]
+          }
+        }
+      },
       "AccountResponse": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "username", "status", "is_administrator"],
+        "required": ["id", "username", "email", "status", "is_administrator"],
         "properties": {
           "id": { "type": "string", "format": "uuid", "examples": ["00000000-0000-0000-0000-000000000002"] },
           "username": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$", "examples": ["test-member"] },
+          "email": { "type": ["string", "null"], "description": "Lowercase, as in SetEmailRequest; null without an address.", "examples": ["test-member@example.com"] },
           "status": { "type": "string", "enum": ["pending", "active", "disabled"] },
           "is_administrator": { "type": "boolean" }
         }

@@ -49,7 +49,7 @@ async fn decide(
     let mut tx = conn.begin().await.expect("begin");
     let decision = decide_access(&mut tx, account, application).await;
     tx.commit().await.expect("commit");
-    decision.expect("decision")
+    decision.expect("decision").map(drop)
 }
 
 #[tokio::test(flavor = "multi_thread")]

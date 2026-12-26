@@ -1,4 +1,4 @@
-import type { ConsoleState, IssuedCode } from "../console-flow";
+import type { ConsoleState, EmailMessage, IssuedCode } from "../console-flow";
 import type { AccountResponse } from "../types/account";
 import { markCurrent } from "./list";
 
@@ -24,6 +24,16 @@ export const CONSOLE_MESSAGES = {
   disabled_stale:
     "Account disabled and its sessions ended. The list may be out of date. Reload the page.",
   cannot_disable_self: "You cannot disable your own account.",
+  role_granted: "Administrator role given.",
+  role_granted_stale:
+    "Administrator role given. The list may be out of date. Reload the page.",
+  role_removed: "Administrator role removed.",
+  role_removed_stale:
+    "Administrator role removed. The list may be out of date. Reload the page.",
+  account_not_active: "That account is not active, so its role did not change.",
+  cannot_remove_own_role: "You cannot remove your own administrator role.",
+  initial_administrator_protected:
+    "The first administrator keeps the role and cannot be disabled. Recovery from the command line needs that account.",
   recovered: "Account recovered. The one-time code is below.",
   account_not_recoverable:
     "That account cannot be recovered here. It must be active and not your own.",
@@ -37,7 +47,21 @@ export const CONSOLE_MESSAGES = {
   session_revoked_stale:
     "Session revoked. That browser must sign in again. The list may be out of date. Reload the page.",
   session_not_active: "That session is no longer active.",
+  email_set: "Email saved.",
+  email_set_stale: "Email saved. The list may be out of date. Reload the page.",
+  email_taken: "Email not saved. Another account already has this email.",
+  email_invalid: "Email not saved. Enter an address like name@example.com.",
+  email_removed: "Email removed.",
+  email_removed_stale: "Email removed. The list may be out of date. Reload the page.",
 };
+
+export const EMAIL_MESSAGES: Record<EmailMessage, string> = {
+  working: "Working.",
+  invalid_request: "Enter an address like name@example.com.",
+  email_taken: "Another account already has this email.",
+};
+
+const NO_EMAIL = "No email";
 
 export function codeNote({ activation, reissued }: IssuedCode): string {
   const minutes = Math.floor(activation.expires_in_seconds / 60);
@@ -48,6 +72,9 @@ export function codeNote({ activation, reissued }: IssuedCode): string {
 const ROW_ACTIONS = {
   "new-code": "New code",
   rename: "Rename",
+  "edit-email": "Edit email",
+  "make-admin": "Make administrator",
+  "remove-admin": "Remove administrator",
   recover: "Recover",
   disable: "Disable",
 };
@@ -55,9 +82,12 @@ const ROW_ACTIONS = {
 export type RowAction = keyof typeof ROW_ACTIONS;
 
 export function rowActions(account: AccountResponse, signedInUsername: string): RowAction[] {
-  const actions: RowAction[] = account.status === "pending" ? ["new-code", "rename"] : ["rename"];
+  const actions: RowAction[] = account.status === "pending" ? ["new-code"] : [];
+  actions.push("rename", "edit-email");
   if (account.username !== signedInUsername) {
-    if (account.status === "active") actions.push("recover");
+    if (account.status === "active") {
+      actions.push(account.is_administrator ? "remove-admin" : "make-admin", "recover");
+    }
     if (account.status !== "disabled") actions.push("disable");
   }
   return actions;
@@ -88,7 +118,20 @@ export function createConsoleView(root: Document) {
   const recoverDialog = element<HTMLDialogElement>("recover-dialog");
   const recoverForm = element<HTMLFormElement>("recover-account");
   const recoverUser = element("recover-user");
+  const grantDialog = element<HTMLDialogElement>("grant-dialog");
+  const grantForm = element<HTMLFormElement>("grant-administrator");
+  const grantUser = element("grant-user");
+  const revokeDialog = element<HTMLDialogElement>("revoke-dialog");
+  const revokeForm = element<HTMLFormElement>("revoke-administrator");
+  const revokeUser = element("revoke-user");
   const createDialog = element<HTMLDialogElement>("create-dialog");
+  const emailDialog = element<HTMLDialogElement>("email-dialog");
+  const emailForm = element<HTMLFormElement>("set-email");
+  const emailUser = element("email-user");
+  const emailInput = element<HTMLInputElement>("account-email");
+  const emailMessage = element("email-message");
+  const emailRemove = element<HTMLButtonElement>("email-remove");
+  const recordEmail = element("record-email");
   const record = element("record");
   const recordName = element("record-name");
   const recordStatus = element("record-status");
@@ -97,6 +140,7 @@ export function createConsoleView(root: Document) {
   let reissue: (accountId: string) => void = () => {};
   let targetId = "";
   let select: (account: AccountResponse) => void = () => {};
+  let editEmail: (account: AccountResponse) => void = () => {};
   let recorded: (account?: AccountResponse) => void = () => {};
   let self = "";
   let selected: AccountResponse | undefined;
@@ -106,6 +150,18 @@ export function createConsoleView(root: Document) {
   element("rename-cancel").addEventListener("click", () => renameDialog.close());
   element("disable-cancel").addEventListener("click", () => disableDialog.close());
   element("recover-cancel").addEventListener("click", () => recoverDialog.close());
+  element("grant-cancel").addEventListener("click", () => grantDialog.close());
+  element("revoke-cancel").addEventListener("click", () => revokeDialog.close());
+  element("email-cancel").addEventListener("click", () => emailDialog.close());
+
+  function showEmailMessage(message?: EmailMessage) {
+    emailMessage.textContent = message ? EMAIL_MESSAGES[message] : "";
+    emailMessage.dataset.state = message;
+    if (message && message !== "working") {
+      emailInput.setAttribute("aria-invalid", "true");
+      emailInput.focus();
+    } else emailInput.removeAttribute("aria-invalid");
+  }
 
   const open: Record<RowAction, (account: AccountResponse) => void> = {
     "new-code": (account) => reissue(account.id),
@@ -114,6 +170,17 @@ export function createConsoleView(root: Document) {
       renameUser.textContent = account.username;
       newName.value = account.username;
       renameDialog.showModal();
+    },
+    "edit-email": (account) => editEmail(account),
+    "make-admin": (account) => {
+      targetId = account.id;
+      grantUser.textContent = account.username;
+      grantDialog.showModal();
+    },
+    "remove-admin": (account) => {
+      targetId = account.id;
+      revokeUser.textContent = account.username;
+      revokeDialog.showModal();
     },
     recover: (account) => {
       targetId = account.id;
@@ -139,7 +206,10 @@ export function createConsoleView(root: Document) {
     state.className = "state";
     state.dataset.state = account.status;
     state.textContent = account.status;
-    button.append(name, " ", state);
+    const email = root.createElement("span");
+    email.className = "email";
+    email.textContent = account.email ?? NO_EMAIL;
+    button.append(name, " ", state, " ", email);
     button.addEventListener("click", () => {
       drawRecord(account);
       select(account);
@@ -166,6 +236,7 @@ export function createConsoleView(root: Document) {
     recordStatus.textContent = account?.status ?? "";
     recordStatus.dataset.state = account?.status;
     recordRole.hidden = !account?.is_administrator;
+    recordEmail.textContent = account ? (account.email ?? NO_EMAIL) : "";
     recordActions.replaceChildren(
       ...(account ? rowActions(account, self).map((kind) => action(kind, account)) : []),
     );
@@ -185,6 +256,43 @@ export function createConsoleView(root: Document) {
       renameDialog.close();
       disableDialog.close();
       recoverDialog.close();
+      grantDialog.close();
+      revokeDialog.close();
+      emailDialog.close();
+    },
+    openEmail(account: AccountResponse) {
+      targetId = account.id;
+      emailUser.textContent = account.username;
+      emailInput.value = account.email ?? "";
+      emailRemove.hidden = account.email === null;
+      showEmailMessage();
+      emailDialog.showModal();
+    },
+    showEmailMessage,
+    emailOpen: () => emailDialog.open,
+    onEditEmail(handler: (account: AccountResponse) => void) {
+      editEmail = handler;
+    },
+    onSetEmail(handler: (accountId: string, email: string) => void) {
+      emailForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        handler(targetId, emailInput.value);
+      });
+    },
+    onRemoveEmail(handler: (accountId: string) => void) {
+      emailRemove.addEventListener("click", () => handler(targetId));
+    },
+    onGrantAdministrator(handler: (accountId: string) => void) {
+      grantForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        handler(targetId);
+      });
+    },
+    onRevokeAdministrator(handler: (accountId: string) => void) {
+      revokeForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        handler(targetId);
+      });
     },
     onRecover(handler: (accountId: string) => void) {
       recoverForm.addEventListener("submit", (event) => {

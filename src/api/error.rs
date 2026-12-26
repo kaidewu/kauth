@@ -22,12 +22,20 @@ pub enum ApiError {
     Forbidden,
     #[error("username_taken")]
     UsernameTaken,
+    #[error("email_taken")]
+    EmailTaken,
     #[error("account_not_pending")]
     AccountNotPending,
     #[error("cannot_disable_self")]
     CannotDisableSelf,
     #[error("account_not_recoverable")]
     AccountNotRecoverable,
+    #[error("account_not_active")]
+    AccountNotActive,
+    #[error("cannot_remove_own_role")]
+    CannotRemoveOwnRole,
+    #[error("initial_administrator_protected")]
+    InitialAdministratorProtected,
     #[error("passkey_rejected")]
     PasskeyRejected,
     #[error("last_passkey")]
@@ -53,9 +61,16 @@ impl ApiError {
             Self::Unauthenticated => (StatusCode::UNAUTHORIZED, ErrorCode::Unauthenticated),
             Self::Forbidden => (StatusCode::FORBIDDEN, ErrorCode::Forbidden),
             Self::UsernameTaken => (StatusCode::CONFLICT, ErrorCode::UsernameTaken),
+            Self::EmailTaken => (StatusCode::CONFLICT, ErrorCode::EmailTaken),
             Self::AccountNotPending => (StatusCode::CONFLICT, ErrorCode::AccountNotPending),
             Self::CannotDisableSelf => (StatusCode::CONFLICT, ErrorCode::CannotDisableSelf),
             Self::AccountNotRecoverable => (StatusCode::CONFLICT, ErrorCode::AccountNotRecoverable),
+            Self::AccountNotActive => (StatusCode::CONFLICT, ErrorCode::AccountNotActive),
+            Self::CannotRemoveOwnRole => (StatusCode::CONFLICT, ErrorCode::CannotRemoveOwnRole),
+            Self::InitialAdministratorProtected => (
+                StatusCode::CONFLICT,
+                ErrorCode::InitialAdministratorProtected,
+            ),
             Self::PasskeyRejected => (StatusCode::FORBIDDEN, ErrorCode::PasskeyRejected),
             Self::LastPasskey => (StatusCode::CONFLICT, ErrorCode::LastPasskey),
             Self::GroupNameTaken => (StatusCode::CONFLICT, ErrorCode::GroupNameTaken),

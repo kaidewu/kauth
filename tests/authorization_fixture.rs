@@ -3,7 +3,8 @@ mod common;
 use common::{AccessAuditRow, TestDatabase, access_audit_rows, count, execute, wait_for_lock_wait};
 use kauth::domain::{
     AccessDenial, ActiveSession, ApplicationName, AuthorizationDecision, AuthorizationRequest,
-    BrowserToken, Callbacks, GroupName, SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS, TokenPurpose,
+    BrowserToken, Callbacks, GroupName, SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS, Scopes,
+    TokenPurpose,
 };
 use kauth::storage::{DependencyError, PostgresStore};
 use sqlx::{Connection, PgConnection};
@@ -114,6 +115,12 @@ impl Fixture {
             code_challenge: [9; 32],
             prompt_none: false,
             max_age: None,
+            scopes: Scopes {
+                profile: false,
+                email: false,
+                groups: true,
+                offline_access: false,
+            },
         }
     }
 
@@ -196,7 +203,7 @@ async fn a_granted_request_stores_exactly_what_the_exchange_needs() {
     let exact: bool = sqlx::query_scalar(
         "SELECT code_hash = $1 AND account_id = $2 AND application_id = $3 AND session_id = $4 \
          AND callback = $5 AND code_challenge = $6 AND nonce = 'test-nonce' \
-         AND consumed_at IS NULL \
+         AND consumed_at IS NULL AND scope = 'openid groups' \
          AND clock_timestamp() - decided_at < interval '1 minute' FROM authorization_codes",
     )
     .bind(code_hash.as_slice())

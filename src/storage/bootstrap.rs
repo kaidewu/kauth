@@ -47,6 +47,20 @@ pub(super) async fn locked_marker(
     row.ok_or(DependencyError::Other)
 }
 
+/// The only account that the operator commands can recover. It never changes once set.
+pub(super) async fn is_initial_administrator(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> Result<bool, DependencyError> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM administrator_bootstrap WHERE account_id = $1)",
+    )
+    .bind(account_id)
+    .fetch_one(conn)
+    .await
+    .map_err(Into::into)
+}
+
 /// Audits the refusal of an operator command on a Kauth that was never bootstrapped.
 pub(super) async fn refuse_not_initialized(
     mut tx: Transaction<'_, Postgres>,

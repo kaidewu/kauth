@@ -65,6 +65,7 @@
                       <span id="record-status" class="state"></span>
                       <span id="record-role">administrator</span>
                     </p>
+                    <p id="record-email" class="muted"></p>
                   </div>
                   <div id="record-actions" class="pair"></div>
                 </div>
@@ -135,6 +136,35 @@
           </div>
         </form>
       </dialog>
+      <dialog id="email-dialog" aria-labelledby="email-title">
+        <h2 id="email-title">Email of <span id="email-user"></span></h2>
+        <form id="set-email" method="post" novalidate>
+          <div class="field">
+            <label for="account-email">Email</label>
+            <p id="email-rules">
+              Up to 254 characters, without accents. Saved in lowercase. Applications treat it as
+              verified, so check that it belongs to this person.
+            </p>
+            <input
+              id="account-email"
+              name="email"
+              type="text"
+              inputmode="email"
+              aria-describedby="email-rules email-message"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              autofocus
+            />
+            <p id="email-message" aria-live="polite"></p>
+          </div>
+          <div class="pair">
+            <button id="email-remove" type="button">Remove email</button>
+            <button id="email-cancel" type="button">Cancel</button>
+            <button class="primary" type="submit">Save</button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="disable-dialog" aria-labelledby="disable-title" aria-describedby="disable-note">
         <h2 id="disable-title">Disable <span id="disable-user"></span>?</h2>
         <p id="disable-note">
@@ -144,6 +174,31 @@
           <div class="pair">
             <button id="disable-cancel" type="button" autofocus>Cancel</button>
             <button class="danger" type="submit">Disable account</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="grant-dialog" aria-labelledby="grant-title" aria-describedby="grant-note">
+        <h2 id="grant-title">Make <span id="grant-user"></span> an administrator?</h2>
+        <p id="grant-note">
+          They will manage every account, group and application, and can give this role to others. It
+          does not let them enter any application.
+        </p>
+        <form id="grant-administrator" method="post">
+          <div class="pair">
+            <button id="grant-cancel" type="button" autofocus>Cancel</button>
+            <button class="primary" type="submit">Make administrator</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="revoke-dialog" aria-labelledby="revoke-title" aria-describedby="revoke-note">
+        <h2 id="revoke-title">Remove <span id="revoke-user"></span> as administrator?</h2>
+        <p id="revoke-note">
+          They lose the console at once. Their account, sessions and applications stay the same.
+        </p>
+        <form id="revoke-administrator" method="post">
+          <div class="pair">
+            <button id="revoke-cancel" type="button" autofocus>Cancel</button>
+            <button class="primary" type="submit">Remove administrator</button>
           </div>
         </form>
       </dialog>

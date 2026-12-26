@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use common::{ActorAuditRow, TestDatabase, account_audit_rows, count, execute};
 use kauth::domain::{
-    Account, AccountRejection, AccountStatus, ActiveSession, EnrollmentCode, EnrollmentRejection,
-    GroupName, Username,
+    Account, AccountRejection, AccountStatus, ActiveSession, Email, EnrollmentCode,
+    EnrollmentRejection, GroupName, Username,
 };
 use kauth::storage::{BootstrapOutcome, DependencyError, PostgresStore, ReissueOutcome};
 use sqlx::{Connection, PgConnection};
@@ -15,6 +15,10 @@ const ADMIN: Uuid = Uuid::from_u128(1);
 
 fn name(raw: &str) -> Username {
     Username::parse(raw).expect("synthetic username")
+}
+
+fn address(raw: &str) -> Email {
+    Email::parse(raw).expect("synthetic email")
 }
 
 async fn insert(raw: &mut PgConnection, id: Uuid, username: &str, status: &str, activated: bool) {
@@ -371,6 +375,15 @@ async fn account_mutations_lock_in_id_order() {
         .await;
         assert!(matches!(renamed, Ok(Ok(_))), "{renamed:?}");
 
+        let acting = session(&mut raw, &store, actor, [7; 32]).await;
+        let other = store.clone();
+        let addressed = waits_without_holding_the_higher_id(&database, low, high, async move {
+            let email = address("test-member@example.com");
+            other.set_account_email(&acting, target, Some(&email)).await
+        })
+        .await;
+        assert!(matches!(addressed, Ok(Ok(_))), "{addressed:?}");
+
         let acting = session(&mut raw, &store, actor, [1; 32]).await;
         let revoked = session(&mut raw, &store, actor, [2; 32]).await.id;
         sqlx::query("UPDATE sso_sessions SET account_id = $1 WHERE id = $2")
@@ -534,19 +547,24 @@ async fn a_taken_name_is_refused_even_when_create_races_rename() {
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
 async fn create_and_rename_wait_for_the_claim_lock_before_any_row() {
-    let (database, store, raw) = with_admin().await;
+    let (database, store, mut raw) = with_admin().await;
+    let acting = session(&mut raw, &store, ADMIN, [8; 32]).await;
     let mut holder = database.raw().await;
     let mut held = holder.begin().await.expect("begin");
     sqlx::query("SELECT pg_advisory_xact_lock(5001)")
         .execute(&mut *held)
         .await
         .expect("hold the claim lock");
-    let (first, second) = (store.clone(), store.clone());
+    let (first, second, third) = (store.clone(), store.clone(), store.clone());
     let created = tokio::spawn(async move { first.create_account(ADMIN, &name("test-new")).await });
     let renamed = tokio::spawn(async move {
         second
             .rename_account(ADMIN, ADMIN, &name("test-renamed"))
             .await
+    });
+    let addressed = tokio::spawn(async move {
+        let email = address("test-admin@example.com");
+        third.set_account_email(&acting, ADMIN, Some(&email)).await
     });
 
     let mut probe = database.raw().await;
@@ -559,14 +577,14 @@ async fn create_and_rename_wait_for_the_claim_lock_before_any_row() {
             .fetch_one(&mut probe)
             .await
             .expect("locks");
-            if waiting == 2 {
+            if waiting == 3 {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .expect("both calls wait for the claim lock");
+    .expect("every call waits for the claim lock");
     sqlx::query("SELECT id FROM accounts FOR UPDATE NOWAIT")
         .execute(&mut probe)
         .await
@@ -575,6 +593,7 @@ async fn create_and_rename_wait_for_the_claim_lock_before_any_row() {
     held.commit().await.expect("release");
     assert!(matches!(created.await.expect("join"), Ok(Ok(_))));
     assert!(matches!(renamed.await.expect("join"), Ok(Ok(_))));
+    assert!(matches!(addressed.await.expect("join"), Ok(Ok(_))));
     drop((store, raw));
     database.drop_database().await;
 }
@@ -631,14 +650,18 @@ async fn a_failed_audit_insert_keeps_name_status_and_sessions() {
     let member = Uuid::from_u128(2);
     insert(&mut raw, member, "test-member", "active", true).await;
     credentials(&mut raw, member).await;
+    let acting = session(&mut raw, &store, ADMIN, [8; 32]).await;
     let accounts = texts(&mut raw, ACCOUNTS).await;
     let sessions = texts(&mut raw, SESSIONS).await;
     execute(
         &mut raw,
-        "ALTER TABLE audit_events ADD CONSTRAINT no_change \
-         CHECK (operation NOT IN ('account_rename', 'account_disable')) NOT VALID",
+        "ALTER TABLE audit_events ADD CONSTRAINT no_change CHECK (operation NOT IN \
+         ('account_rename', 'account_disable', 'account_email_change')) NOT VALID",
     )
     .await;
+    let email = address("test-member@example.com");
+    let addressed = store.set_account_email(&acting, member, Some(&email)).await;
+    assert_eq!(addressed.err(), Some(DependencyError::Other));
     let renamed = store
         .rename_account(ADMIN, member, &name("test-renamed"))
         .await;
@@ -693,6 +716,125 @@ async fn administrators_disabling_each_other_leave_one_active() {
 
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn every_role_change_is_audited_and_repeating_one_is_not() {
+    let (database, store, mut raw) = with_admin().await;
+    let (member, disabled) = (Uuid::from_u128(2), Uuid::from_u128(3));
+    insert(&mut raw, member, "test-member", "active", true).await;
+    insert(&mut raw, disabled, "test-gone", "disabled", true).await;
+    let (pending, _) = create(&store, "test-pending").await;
+    let acting = session(&mut raw, &store, ADMIN, [9; 32]).await;
+    let mut expected = account_audit_rows(&mut raw).await;
+
+    for (administrator, operation) in [
+        (true, "administrator_grant"),
+        (false, "administrator_revoke"),
+    ] {
+        for _ in 0..2 {
+            let changed = store
+                .set_administrator(&acting, member, administrator)
+                .await;
+            let account = changed.expect("change").expect("accepted");
+            assert_eq!(
+                (account.id, account.is_administrator),
+                (member, administrator)
+            );
+        }
+        expected.push(row(operation, Some(member), None));
+        for target in [pending.id, disabled] {
+            let refused = store
+                .set_administrator(&acting, target, administrator)
+                .await;
+            assert_eq!(refused, Ok(Err(AccountRejection::NotActive)));
+            expected.push(row(operation, Some(target), Some("not_active")));
+        }
+        let unknown = store
+            .set_administrator(&acting, Uuid::new_v4(), administrator)
+            .await;
+        assert_eq!(unknown, Ok(Err(AccountRejection::UnknownAccount)));
+        expected.push(row(operation, None, Some("unknown_account")));
+    }
+    let own = store.set_administrator(&acting, ADMIN, false).await;
+    assert_eq!(own, Ok(Err(AccountRejection::SelfRevoke)));
+    let revoke = "administrator_revoke";
+    expected.push(row(revoke, Some(ADMIN), Some("self_revoke")));
+    assert_eq!(account_audit_rows(&mut raw).await, expected);
+
+    execute(&mut raw, "UPDATE sso_sessions SET ended_at = now()").await;
+    let ended = store.set_administrator(&acting, member, true).await;
+    assert_eq!(ended, Ok(Err(AccountRejection::ActorSessionEnded)));
+    drop((store, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn the_initial_administrator_keeps_role_status_and_operator_recovery() {
+    let (database, store, mut raw) = migrated().await;
+    let outcome = store.bootstrap_administrator(&name("test-first")).await;
+    let Ok(BootstrapOutcome::Created(first)) = outcome else {
+        panic!("expected the first administrator");
+    };
+    execute(
+        &mut raw,
+        "UPDATE accounts SET status = 'active', activated_at = now()",
+    )
+    .await;
+    insert(&mut raw, ADMIN, "test-admin", "active", true).await;
+    let acting = session(&mut raw, &store, ADMIN, [9; 32]).await;
+    let protected = AccountRejection::InitialAdministrator;
+    let revoked = store
+        .set_administrator(&acting, first.account_id, false)
+        .await;
+    assert_eq!(revoked, Ok(Err(protected)));
+    let disabled = store.disable_account(ADMIN, first.account_id).await;
+    assert_eq!(disabled, Ok(Err(protected)));
+    let reason = Some("initial_administrator");
+    let rows = account_audit_rows(&mut raw).await;
+    assert_eq!(
+        rows[rows.len() - 2..],
+        [
+            row("administrator_revoke", Some(first.account_id), reason),
+            row("account_disable", Some(first.account_id), reason),
+        ]
+    );
+    let recovered = store.recover_administrator().await;
+    assert!(matches!(recovered, Ok(ReissueOutcome::Issued(_))));
+    drop((store, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn administrators_revoking_each_other_leave_one() {
+    let (database, store, mut raw) = with_admin().await;
+    let second = Uuid::from_u128(2);
+    insert(&mut raw, second, "test-second", "active", true).await;
+    execute(&mut raw, "UPDATE accounts SET is_administrator = true").await;
+    let first_acting = session(&mut raw, &store, ADMIN, [8; 32]).await;
+    let second_acting = session(&mut raw, &store, second, [9; 32]).await;
+    let other = database.store().await;
+    other.ping().await.expect("warm up");
+    for _ in 1..=10 {
+        execute(&mut raw, "UPDATE accounts SET is_administrator = true").await;
+        let (first, last) = tokio::join!(
+            store.set_administrator(&first_acting, second, false),
+            other.set_administrator(&second_acting, ADMIN, false),
+        );
+        let outcomes = [first.expect("first"), last.expect("second")];
+        let refused: Vec<_> = outcomes.into_iter().filter_map(Result::err).collect();
+        assert_eq!(refused, [AccountRejection::ActorNotAdministrator]);
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM accounts WHERE is_administrator")
+            .fetch_one(&mut raw)
+            .await
+            .expect("administrators");
+        assert_eq!(left, 1);
+    }
+    drop((store, other, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
 async fn an_actor_that_is_not_an_active_administrator_changes_nothing() {
     let (database, store, mut raw) = with_admin().await;
     let (member, _) = create(&store, "test-member").await;
@@ -720,6 +862,15 @@ async fn an_actor_that_is_not_an_active_administrator_changes_nothing() {
                 assert_eq!(renamed.expect("rename"), Err(refused));
                 let disabled = store.disable_account(actor, target).await;
                 assert_eq!(disabled.expect("disable"), Err(refused));
+                for administrator in [true, false] {
+                    let set = store.set_administrator(&acting, target, administrator);
+                    assert_eq!(set.await, Ok(Err(refused)));
+                }
+                let email = address("test-x@example.com");
+                for email in [Some(&email), None] {
+                    let set = store.set_account_email(&acting, target, email);
+                    assert_eq!(set.await, Ok(Err(refused)));
+                }
             }
         }
         assert_eq!(texts(&mut raw, ACCOUNTS).await, accounts);
@@ -758,10 +909,12 @@ async fn disable_migration_keeps_existing_accounts_and_audit_rows() {
          'enrollment_complete', 'sign_in', 'session_end', 'account_create']) AS operation",
     )
     .await;
-    let accounts = texts(&mut raw, ACCOUNTS).await;
+    // Without `email`, which migration 17 adds.
+    let kept = "SELECT (to_jsonb(a) - 'email')::text FROM accounts a ORDER BY id";
+    let accounts = texts(&mut raw, kept).await;
     let audits = texts(&mut raw, AUDITS).await;
     database.store().await.migrate().await.expect("migrate");
-    assert_eq!(texts(&mut raw, ACCOUNTS).await, accounts);
+    assert_eq!(texts(&mut raw, kept).await, accounts);
     assert_eq!(texts(&mut raw, AUDITS).await, audits);
     execute(
         &mut raw,
@@ -778,5 +931,183 @@ async fn disable_migration_keeps_existing_accounts_and_audit_rows() {
         assert!(sqlx::raw_sql(bogus).execute(&mut raw).await.is_err());
     }
     drop(raw);
+    database.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn every_email_change_is_audited_without_the_address() {
+    let (database, store, mut raw) = with_admin().await;
+    let (member, pending, gone) = (Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+    insert(&mut raw, member, "test-member", "active", true).await;
+    insert(&mut raw, pending, "test-pending", "pending", false).await;
+    insert(&mut raw, gone, "test-gone", "disabled", true).await;
+    let acting = session(&mut raw, &store, ADMIN, [9; 32]).await;
+    let set = |target: Uuid, email: Option<&'static str>| {
+        let (store, acting) = (&store, &acting);
+        async move {
+            let email = email.map(address);
+            let outcome = store.set_account_email(acting, target, email.as_ref());
+            let outcome = outcome.await.expect("set email");
+            outcome.map(|account| {
+                assert_eq!(account.id, target);
+                assert_eq!(account.email, email);
+            })
+        }
+    };
+
+    let mut expected = Vec::new();
+    for (target, email) in [
+        (ADMIN, "test-admin@example.com"),
+        (member, "test-member@example.com"),
+        (pending, "test-pending@example.com"),
+        (gone, "test-gone@example.com"),
+    ] {
+        assert_eq!(set(target, Some(email)).await, Ok(()));
+        assert_eq!(set(target, Some(email)).await, Ok(()));
+        // The administrator's own account too: actor and target are the same.
+        expected.push(row("account_email_change", Some(target), None));
+    }
+    let taken = set(member, Some("TEST-gone@example.com")).await;
+    assert_eq!(taken, Err(AccountRejection::EmailTaken));
+    expected.push(row(
+        "account_email_change",
+        Some(member),
+        Some("email_taken"),
+    ));
+    let unknown = set(Uuid::new_v4(), None).await;
+    assert_eq!(unknown, Err(AccountRejection::UnknownAccount));
+    expected.push(row("account_email_change", None, Some("unknown_account")));
+
+    let disabled = store.disable_account(ADMIN, member).await;
+    let disabled = disabled.expect("disable").expect("accepted");
+    assert_eq!(disabled.email, Some(address("test-member@example.com")));
+    expected.push(row("account_disable", Some(member), None));
+    let listed = store.accounts().await.expect("list");
+    assert!(listed.contains(&disabled));
+    let kept = set(pending, Some("test-member@example.com")).await;
+    assert_eq!(kept, Err(AccountRejection::EmailTaken));
+    expected.push(row(
+        "account_email_change",
+        Some(pending),
+        Some("email_taken"),
+    ));
+    assert_eq!(set(member, None).await, Ok(()));
+    assert_eq!(set(member, None).await, Ok(()));
+    expected.push(row("account_email_change", Some(member), None));
+    assert_eq!(set(pending, Some("test-member@example.com")).await, Ok(()));
+    expected.push(row("account_email_change", Some(pending), None));
+
+    execute(&mut raw, "UPDATE sso_sessions SET ended_at = now()").await;
+    let ended = set(pending, None).await;
+    assert_eq!(ended, Err(AccountRejection::ActorSessionEnded));
+    expected.push(row(
+        "account_email_change",
+        Some(pending),
+        Some("session_ended"),
+    ));
+    assert_eq!(account_audit_rows(&mut raw).await, expected);
+    let audits = texts(&mut raw, AUDITS).await.concat();
+    assert!(!audits.contains('@'), "{audits}");
+    drop((store, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn two_administrators_racing_for_one_email_leave_one_holder() {
+    let (database, store, mut raw) = with_admin().await;
+    let second = Uuid::from_u128(2);
+    insert(&mut raw, second, "test-second", "active", true).await;
+    execute(&mut raw, "UPDATE accounts SET is_administrator = true").await;
+    let first = session(&mut raw, &store, ADMIN, [1; 32]).await;
+    let last = session(&mut raw, &store, second, [2; 32]).await;
+    let other = database.store().await;
+    other.ping().await.expect("warm up");
+    let email = address("test-shared@example.com");
+    for round in 1..=10 {
+        execute(&mut raw, "UPDATE accounts SET email = NULL").await;
+        let (one, two) = tokio::join!(
+            store.set_account_email(&first, ADMIN, Some(&email)),
+            other.set_account_email(&last, second, Some(&email)),
+        );
+        let outcomes = [one.expect("first"), two.expect("second")];
+        let refused: Vec<_> = outcomes.into_iter().filter_map(Result::err).collect();
+        assert_eq!(refused, [AccountRejection::EmailTaken]);
+        let denied: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE operation = 'account_email_change' \
+             AND outcome = 'denied' AND reason = 'email_taken'",
+        )
+        .fetch_one(&mut raw)
+        .await
+        .expect("audits");
+        assert_eq!(denied, round);
+    }
+    drop((store, other, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn the_database_holds_the_email_rule_of_the_parser() {
+    let (database, store, mut raw) = with_admin().await;
+    let second = Uuid::from_u128(2);
+    insert(&mut raw, second, "test-member", "active", true).await;
+    let long = |last: usize| {
+        let (a, b, c) = ("b".repeat(63), "c".repeat(63), "d".repeat(last));
+        format!("{}@{a}.{b}.{c}", "a".repeat(64))
+    };
+    let table = [
+        "!#$%&'*+/=?^_`{|}~-.a0@example.com".to_owned(),
+        "a@b.co".to_owned(),
+        "a@xn--mnchen-3ya.example".to_owned(),
+        format!("{}@example.com", "a".repeat(64)),
+        format!("{}@example.com", "a".repeat(65)),
+        format!("a@{}.com", "b".repeat(63)),
+        format!("a@{}.com", "b".repeat(64)),
+        long(61),
+        long(62),
+        "a@b".to_owned(),
+        "a..b@example.com".to_owned(),
+        ".a@example.com".to_owned(),
+        "a.@example.com".to_owned(),
+        "a@-b.com".to_owned(),
+        "a@b-.com".to_owned(),
+        "a@b..com".to_owned(),
+        "a@example.com.".to_owned(),
+        "a@ex_ample.com".to_owned(),
+        "a@@example.com".to_owned(),
+        "a@b@example.com".to_owned(),
+        "a b@example.com".to_owned(),
+        "a<b@example.com".to_owned(),
+        "\"a\"@example.com".to_owned(),
+        "@example.com".to_owned(),
+        "é@example.com".to_owned(),
+        "a@exämple.com".to_owned(),
+        "\u{212a}@example.com".to_owned(),
+    ];
+    let write = "UPDATE accounts SET email = $1 WHERE id = $2";
+    for value in &table {
+        let stored = sqlx::query(write)
+            .bind(value)
+            .bind(ADMIN)
+            .execute(&mut raw)
+            .await;
+        assert_eq!(stored.is_ok(), Email::parse(value).is_ok(), "{value}");
+    }
+    // The parser lowercases it; the database refuses it, so UNIQUE ignores case.
+    for (id, value, accepted) in [
+        (ADMIN, "test@example.com", true),
+        (second, "test@example.com", false),
+        (second, "TEST@example.com", false),
+    ] {
+        let stored = sqlx::query(write)
+            .bind(value)
+            .bind(id)
+            .execute(&mut raw)
+            .await;
+        assert_eq!(stored.is_ok(), accepted, "{value}");
+    }
+    drop((store, raw));
     database.drop_database().await;
 }

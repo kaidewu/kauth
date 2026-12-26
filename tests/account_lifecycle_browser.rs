@@ -70,8 +70,25 @@ async fn chrome_renames_and_disables_accounts_and_both_survive_a_restart() {
     assert_eq!(live_member_sessions, 0);
     let changes: Vec<_> = audit
         .into_iter()
-        .filter(|row| matches!(row.0.as_str(), "account_rename" | "account_disable"))
+        .filter(|row| row.0.starts_with("administrator_") || row.0.starts_with("account_"))
+        .filter(|row| row.0 != "account_create")
         .collect();
+    let refused = (
+        "account_disable".to_owned(),
+        "denied".to_owned(),
+        "account".to_owned(),
+        Some(member),
+        Some(admin),
+        Some("initial_administrator".to_owned()),
+    );
+    let email_taken = (
+        "account_email_change".to_owned(),
+        "denied".to_owned(),
+        "account".to_owned(),
+        Some(admin),
+        Some(member),
+        Some("email_taken".to_owned()),
+    );
     let row = |operation: &str, target: Uuid| {
         (
             operation.to_owned(),
@@ -87,6 +104,14 @@ async fn chrome_renames_and_disables_accounts_and_both_survive_a_restart() {
         [
             row("account_rename", member),
             row("account_rename", admin),
+            row("account_email_change", admin),
+            email_taken,
+            row("account_email_change", member),
+            row("account_email_change", member),
+            row("account_email_change", member),
+            row("administrator_grant", member),
+            refused,
+            row("administrator_revoke", member),
             row("account_disable", member),
         ]
     );

@@ -7,6 +7,7 @@ import type {
   AccountSessionListResponse,
   CreateAccountRequest,
   RenameAccountRequest,
+  SetEmailRequest,
 } from "../types/account";
 
 export interface AccountsApi {
@@ -16,6 +17,10 @@ export interface AccountsApi {
   rename(accountId: string, request: RenameAccountRequest): Promise<ApiResult<AccountResponse>>;
   disable(accountId: string): Promise<ApiResult<AccountResponse>>;
   recover(accountId: string): Promise<ApiResult<AccountActivationResponse>>;
+  grantAdministrator(accountId: string): Promise<ApiResult<AccountResponse>>;
+  revokeAdministrator(accountId: string): Promise<ApiResult<AccountResponse>>;
+  setEmail(accountId: string, request: SetEmailRequest): Promise<ApiResult<AccountResponse>>;
+  removeEmail(accountId: string): Promise<ApiResult<AccountResponse>>;
   sessions(accountId: string): Promise<ApiResult<AccountSessionListResponse>>;
   revokeSession(accountId: string, sessionId: string): Promise<ApiResult<undefined>>;
 }
@@ -40,6 +45,14 @@ export function createAccountsApi(fetcher: typeof fetch): AccountsApi {
       call({ method: "POST", path: `${path(accountId)}/disable`, expected: 200 }),
     recover: (accountId) =>
       call({ method: "POST", path: `${path(accountId)}/recover`, expected: 200 }),
+    grantAdministrator: (accountId) =>
+      call({ method: "PUT", path: `${path(accountId)}/administrator`, expected: 200 }),
+    revokeAdministrator: (accountId) =>
+      call({ method: "DELETE", path: `${path(accountId)}/administrator`, expected: 200 }),
+    setEmail: (accountId, body) =>
+      call({ method: "PUT", path: `${path(accountId)}/email`, body, expected: 200 }),
+    removeEmail: (accountId) =>
+      call({ method: "DELETE", path: `${path(accountId)}/email`, expected: 200 }),
     sessions: (accountId) =>
       call({ method: "GET", path: `${path(accountId)}/sessions`, expected: 200 }),
     revokeSession: (accountId, sessionId) =>

@@ -294,6 +294,22 @@ async fn refused_and_signed_out_requests_answer_as_the_table_says() {
 
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_code_stores_only_the_known_scopes() {
+    let mut fixture = Fixture::new().await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let scope = "groups unknown offline_access openid email profile openid";
+    let path = fixture.path(Some(("scope", scope)), &[]);
+    granted(&fixture.get(&path, Some(&session)).await);
+    let stored: String = sqlx::query_scalar("SELECT scope FROM authorization_codes")
+        .fetch_one(&mut fixture.raw)
+        .await
+        .expect("scope");
+    assert_eq!(stored, "openid profile email groups offline_access");
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
 async fn access_decisions_answer_as_the_table_says() {
     let mut fixture = Fixture::new().await;
     let session = open_session(&mut fixture.raw, MEMBER).await;

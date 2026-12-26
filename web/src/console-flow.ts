@@ -15,26 +15,45 @@ const FAILURES = [
   "unavailable",
   "cannot_disable_self",
   "account_not_recoverable",
+  "account_not_active",
+  "cannot_remove_own_role",
+  "initial_administrator_protected",
 ] as const;
 
 /** Outcomes after which the list on screen may be wrong. */
 const STALE: readonly string[] = [
   "account_not_pending",
   "account_not_recoverable",
+  "account_not_active",
   "not_found",
   "no_answer",
   "outcome_unknown",
   "recovery_unknown",
 ];
 
+/** Actions that show no code. */
+const CHANGES = [
+  "renamed",
+  "disabled",
+  "role_granted",
+  "role_removed",
+  "email_set",
+  "email_removed",
+] as const;
+
+type Change = (typeof CHANGES)[number];
+
+/** Shown next to the email field, inside its dialog. */
+export type EmailMessage = "working" | "invalid_request" | "email_taken";
+
 export type ConsoleNotice =
   | (typeof FAILURES)[number]
   | "no_answer"
   | "outcome_unknown"
-  | "renamed"
-  | "renamed_stale"
-  | "disabled"
-  | "disabled_stale"
+  | Change
+  | `${Change}_stale`
+  | "email_taken"
+  | "email_invalid"
   | "checking"
   | "unchecked"
   | "list_failed"
@@ -73,6 +92,9 @@ export interface ConsoleDependencies {
     closeDialogs(): void;
     showSessions(panel?: SessionPanel): void;
     focusRecord(): void;
+    openEmail(account: AccountResponse): void;
+    showEmailMessage(message?: EmailMessage): void;
+    emailOpen(): boolean;
   };
 }
 
@@ -228,7 +250,7 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
   }
 
   async function act<T>(
-    done: "created" | "reissued" | "recovered" | "renamed" | "disabled",
+    done: "created" | "reissued" | "recovered" | Change,
     request: () => Promise<ApiResult<T>>,
     succeeded?: (value: T) => void,
   ): Promise<void> {
@@ -242,8 +264,8 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
     const answer = await request();
     if (turn !== visit) return;
 
-    // Renaming and disabling show no code, so their refused reads are not ignored.
-    const change = done === "renamed" || done === "disabled";
+    // No code is at stake after a change, so its refused reads are not ignored.
+    const change = CHANGES.find((name) => name === done);
     let notice: ConsoleNotice = done;
     if (answer.ok) succeeded?.(answer.value);
     else {
@@ -287,10 +309,31 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
       view.showIdentity(self);
     }
     if (list) view.showAccounts(list, self);
-    if (stale && answer.ok && (done === "renamed" || done === "disabled")) {
-      notice = `${done}_stale`;
-    }
+    if (stale && answer.ok && change) notice = `${change}_stale`;
     view.show({ name: notice }, true);
+  }
+
+  /** Sends with the dialog open, so that a refused address is corrected where it was typed. */
+  async function setEmail(accountId: string, email: string): Promise<void> {
+    if (busy) return;
+    busy = true;
+    const turn = visit;
+    view.show({ name: "working" });
+    view.showEmailMessage("working");
+    const answer = await accounts.setEmail(accountId, { email });
+    if (turn !== visit) return;
+    busy = false;
+    if (!answer.ok && (answer.error === "invalid_request" || answer.error === "email_taken")) {
+      if (view.emailOpen()) {
+        view.show({ name: "ready" });
+        view.showEmailMessage(answer.error);
+      } else {
+        const name = answer.error === "email_taken" ? "email_taken" : "email_invalid";
+        view.show({ name }, true);
+      }
+      return;
+    }
+    await act("email_set", async () => answer);
   }
 
   const issue = (
@@ -307,6 +350,13 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
     openSessions,
     previewSessions,
     revoke,
+    setEmail,
+    removeEmail: (accountId: string) =>
+      act("email_removed", () => accounts.removeEmail(accountId)),
+    // Not while a request runs: its answer would land on this other opening.
+    editEmail(account: AccountResponse): void {
+      if (!busy) view.openEmail(account);
+    },
     closeSessions(): void {
       if (!busy) closePanel();
     },
@@ -315,6 +365,10 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
     rename: (accountId: string, username: string) =>
       act("renamed", () => accounts.rename(accountId, { username })),
     disable: (accountId: string) => act("disabled", () => accounts.disable(accountId)),
+    grantAdministrator: (accountId: string) =>
+      act("role_granted", () => accounts.grantAdministrator(accountId)),
+    revokeAdministrator: (accountId: string) =>
+      act("role_removed", () => accounts.revokeAdministrator(accountId)),
     recover: (accountId: string) => issue("recovered", () => accounts.recover(accountId)),
     hidden(): void {
       visit += 1;

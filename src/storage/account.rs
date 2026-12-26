@@ -1,43 +1,69 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::bootstrap::is_initial_administrator;
 use super::{DependencyError, PostgresStore, audit, enrollment, session};
 use crate::domain::{
     Account, AccountRejection, AccountStatus, ActiveSession, AuditActor, AuditEvent,
-    AuditOperation, AuditOutcome, AuditReason, EnrollmentCode, Username,
+    AuditOperation, AuditOutcome, AuditReason, Email, EnrollmentCode, Username,
 };
 
 pub(super) type IssueOutcome =
     Result<Result<(Account, EnrollmentCode), AccountRejection>, DependencyError>;
 type ChangeOutcome = Result<Result<Account, AccountRejection>, DependencyError>;
 
-/// Advisory lock held by every transaction that claims a username.
-const USERNAME_CLAIM_LOCK: i64 = 5001;
+/// Advisory lock held by every transaction that claims a username or an email.
+const NAME_CLAIM_LOCK: i64 = 5001;
 
 pub(super) struct LockedAccount {
     pub(super) account: Account,
 }
 
-pub(super) fn account_from_row(
+#[derive(sqlx::FromRow)]
+pub(super) struct AccountRow {
     id: Uuid,
-    username: &str,
-    status: &str,
+    username: String,
+    email: Option<String>,
+    status: String,
     is_administrator: bool,
+}
+
+impl TryFrom<AccountRow> for Account {
+    type Error = DependencyError;
+
+    fn try_from(row: AccountRow) -> Result<Self, Self::Error> {
+        let email = row.email.as_deref().map(Email::parse).transpose();
+        Ok(Self {
+            id: row.id,
+            username: Username::parse(&row.username).map_err(|_| DependencyError::Other)?,
+            email: email.map_err(|_| DependencyError::Other)?,
+            status: AccountStatus::parse(&row.status).ok_or(DependencyError::Other)?,
+            is_administrator: row.is_administrator,
+        })
+    }
+}
+
+/// Locks the account row. A change of its names waits until the transaction ends.
+pub(super) async fn lock_account(
+    conn: &mut PgConnection,
+    id: Uuid,
 ) -> Result<Account, DependencyError> {
-    Ok(Account {
-        id,
-        username: Username::parse(username).map_err(|_| DependencyError::Other)?,
-        status: AccountStatus::parse(status).ok_or(DependencyError::Other)?,
-        is_administrator,
-    })
+    let row: AccountRow = sqlx::query_as(
+        "SELECT id, username, email, status, is_administrator \
+         FROM accounts WHERE id = $1 FOR UPDATE",
+    )
+    .bind(id)
+    .fetch_one(conn)
+    .await?;
+    row.try_into()
 }
 
 /// Taken before any row lock, in its own statement, so that later reads see the previous holder's
 /// commit.
 // ponytail: global lock, per-name key if account creation ever matters for throughput.
-async fn claim_usernames(conn: &mut PgConnection) -> Result<(), DependencyError> {
+async fn claim_names(conn: &mut PgConnection) -> Result<(), DependencyError> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(USERNAME_CLAIM_LOCK)
+        .bind(NAME_CLAIM_LOCK)
         .execute(conn)
         .await?;
     Ok(())
@@ -51,8 +77,8 @@ pub(super) async fn lock_actor_and_target(
     target: Option<Uuid>,
     claimed: Option<&Username>,
 ) -> Result<Result<Option<LockedAccount>, AccountRejection>, DependencyError> {
-    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
-        "SELECT id, username, status, is_administrator \
+    let rows: Vec<AccountRow> = sqlx::query_as(
+        "SELECT id, username, email, status, is_administrator \
          FROM accounts WHERE id = $1 OR id = $2 OR username = $3 ORDER BY id FOR UPDATE",
     )
     .bind(actor.account_id())
@@ -65,19 +91,19 @@ pub(super) async fn lock_actor_and_target(
         AuditActor::Unauthenticated => false,
         AuditActor::Account(id) => rows
             .iter()
-            .any(|row| row.0 == id && row.2 == "active" && row.3),
+            .any(|row| row.id == id && row.status == "active" && row.is_administrator),
     };
     if !allowed {
         return Ok(Err(AccountRejection::ActorNotAdministrator));
     }
-    let found = rows
-        .into_iter()
-        .find(|row| Some(row.0) == target || claimed.is_some_and(|name| row.1 == name.as_str()));
-    let Some((id, username, status, is_administrator)) = found else {
+    let found = rows.into_iter().find(|row| {
+        Some(row.id) == target || claimed.is_some_and(|name| row.username == name.as_str())
+    });
+    let Some(row) = found else {
         return Ok(Ok(None));
     };
     Ok(Ok(Some(LockedAccount {
-        account: account_from_row(id, &username, &status, is_administrator)?,
+        account: row.try_into()?,
     })))
 }
 
@@ -116,21 +142,19 @@ async fn audit_change(
 
 impl PostgresStore {
     pub async fn accounts(&self) -> Result<Vec<Account>, DependencyError> {
-        let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
-            "SELECT id, username, status, is_administrator FROM accounts ORDER BY username",
+        let rows: Vec<AccountRow> = sqlx::query_as(
+            "SELECT id, username, email, status, is_administrator FROM accounts ORDER BY username",
         )
         .fetch_all(&self.pool)
         .await?;
-        rows.into_iter()
-            .map(|(id, username, status, admin)| account_from_row(id, &username, &status, admin))
-            .collect()
+        rows.into_iter().map(Account::try_from).collect()
     }
 
     pub async fn create_account(&self, actor: Uuid, username: &Username) -> IssueOutcome {
         let audit_actor = AuditActor::Account(actor);
         let operation = AuditOperation::AccountCreate;
         let mut tx = self.pool.begin().await?;
-        claim_usernames(&mut tx).await?;
+        claim_names(&mut tx).await?;
         let holder = lock_actor_and_target(&mut tx, audit_actor, None, Some(username)).await?;
         let holder = match holder {
             Ok(holder) => holder,
@@ -155,6 +179,7 @@ impl PostgresStore {
         let account = Account {
             id,
             username: username.clone(),
+            email: None,
             status: AccountStatus::Pending,
             is_administrator: false,
         };
@@ -184,7 +209,7 @@ impl PostgresStore {
         let audit_actor = AuditActor::Account(actor);
         let operation = AuditOperation::AccountRename;
         let mut tx = self.pool.begin().await?;
-        claim_usernames(&mut tx).await?;
+        claim_names(&mut tx).await?;
         let found = match lock_actor_and_target(&mut tx, audit_actor, Some(target), None).await? {
             Ok(found) => found,
             Err(rejection) => return Ok(Err(rejection)),
@@ -220,8 +245,56 @@ impl PostgresStore {
         Ok(Err(rejection))
     }
 
+    /// `None` removes it. The holder is looked up before the update: a unique violation would
+    /// abort the transaction and put the address in PostgreSQL's log.
+    pub async fn set_account_email(
+        &self,
+        actor: &ActiveSession,
+        target: Uuid,
+        email: Option<&Email>,
+    ) -> ChangeOutcome {
+        let audit_actor = AuditActor::Account(actor.account_id);
+        let operation = AuditOperation::AccountEmailChange;
+        let mut tx = self.pool.begin().await?;
+        claim_names(&mut tx).await?;
+        let found = match lock_actor_and_target(&mut tx, audit_actor, Some(target), None).await? {
+            Ok(found) => found.map(|locked| locked.account),
+            Err(rejection) => return Ok(Err(rejection)),
+        };
+        let audit_target = found.as_ref().map(|account| account.id);
+        let live = session::is_live(&mut tx, actor.id, actor.account_id).await?;
+        let rejection = match found {
+            _ if !live => AccountRejection::ActorSessionEnded,
+            None => AccountRejection::UnknownAccount,
+            Some(account) if account.email.as_ref() == email => return Ok(Ok(account)),
+            Some(mut account) => {
+                let taken: bool =
+                    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM accounts WHERE email = $1)")
+                        .bind(email.map(Email::as_str))
+                        .fetch_one(&mut *tx)
+                        .await?;
+                if !taken {
+                    sqlx::query("UPDATE accounts SET email = $2 WHERE id = $1")
+                        .bind(target)
+                        .bind(email.map(Email::as_str))
+                        .execute(&mut *tx)
+                        .await?;
+                    audit_change(&mut tx, operation, actor.account_id, audit_target, None).await?;
+                    tx.commit().await?;
+                    account.email = email.cloned();
+                    return Ok(Ok(account));
+                }
+                AccountRejection::EmailTaken
+            }
+        };
+        let denied = Some(rejection);
+        audit_change(&mut tx, operation, actor.account_id, audit_target, denied).await?;
+        tx.commit().await?;
+        Ok(Err(rejection))
+    }
+
     /// Ends the account's sessions in the same commit. Refusing the actor's own account keeps at
-    /// least one active administrator.
+    /// least one active administrator, and refusing the initial one keeps the operator's recovery.
     pub async fn disable_account(&self, actor: Uuid, target: Uuid) -> ChangeOutcome {
         let audit_actor = AuditActor::Account(actor);
         let operation = AuditOperation::AccountDisable;
@@ -233,6 +306,9 @@ impl PostgresStore {
         let (audit_target, rejection) = match found {
             None => (None, AccountRejection::UnknownAccount),
             Some(_) if target == actor => (Some(target), AccountRejection::SelfDisable),
+            Some(_) if is_initial_administrator(&mut tx, target).await? => {
+                (Some(target), AccountRejection::InitialAdministrator)
+            }
             Some(LockedAccount { mut account }) => {
                 if account.status != AccountStatus::Disabled {
                     sqlx::query("UPDATE accounts SET status = 'disabled' WHERE id = $1")
@@ -248,6 +324,54 @@ impl PostgresStore {
             }
         };
         audit_change(&mut tx, operation, actor, audit_target, Some(rejection)).await?;
+        tx.commit().await?;
+        Ok(Err(rejection))
+    }
+
+    /// Grants or removes the administrator role. The locks and the refusals keep an administrator
+    /// as `disable_account` does. Sessions stay: each request reads the role again.
+    pub async fn set_administrator(
+        &self,
+        actor: &ActiveSession,
+        target: Uuid,
+        administrator: bool,
+    ) -> ChangeOutcome {
+        let audit_actor = AuditActor::Account(actor.account_id);
+        let operation = if administrator {
+            AuditOperation::AdministratorGrant
+        } else {
+            AuditOperation::AdministratorRevoke
+        };
+        let mut tx = self.pool.begin().await?;
+        let found = match lock_actor_and_target(&mut tx, audit_actor, Some(target), None).await? {
+            Ok(found) => found.map(|locked| locked.account),
+            Err(rejection) => return Ok(Err(rejection)),
+        };
+        let audit_target = found.as_ref().map(|account| account.id);
+        let live = session::is_live(&mut tx, actor.id, actor.account_id).await?;
+        let rejection = match found {
+            _ if !live => AccountRejection::ActorSessionEnded,
+            None => AccountRejection::UnknownAccount,
+            Some(account) if account.status != AccountStatus::Active => AccountRejection::NotActive,
+            Some(account) if account.is_administrator == administrator => return Ok(Ok(account)),
+            Some(_) if target == actor.account_id => AccountRejection::SelfRevoke,
+            Some(_) if !administrator && is_initial_administrator(&mut tx, target).await? => {
+                AccountRejection::InitialAdministrator
+            }
+            Some(mut account) => {
+                sqlx::query("UPDATE accounts SET is_administrator = $2 WHERE id = $1")
+                    .bind(target)
+                    .bind(administrator)
+                    .execute(&mut *tx)
+                    .await?;
+                audit_change(&mut tx, operation, actor.account_id, audit_target, None).await?;
+                tx.commit().await?;
+                account.is_administrator = administrator;
+                return Ok(Ok(account));
+            }
+        };
+        let denied = Some(rejection);
+        audit_change(&mut tx, operation, actor.account_id, audit_target, denied).await?;
         tx.commit().await?;
         Ok(Err(rejection))
     }

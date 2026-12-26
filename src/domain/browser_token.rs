@@ -10,6 +10,7 @@ pub enum TokenPurpose {
     SignInCeremony,
     ClientSecret,
     AuthorizationCode,
+    RefreshToken,
 }
 
 impl TokenPurpose {
@@ -19,6 +20,7 @@ impl TokenPurpose {
             Self::SignInCeremony => b"kauth-sign-in-ceremony-token-v1",
             Self::ClientSecret => b"kauth-client-secret-v1",
             Self::AuthorizationCode => b"kauth-authorization-code-v1",
+            Self::RefreshToken => b"kauth-refresh-token-v1",
         }
     }
 }
@@ -106,6 +108,7 @@ mod tests {
             TokenPurpose::SignInCeremony,
             TokenPurpose::ClientSecret,
             TokenPurpose::AuthorizationCode,
+            TokenPurpose::RefreshToken,
         ]
         .map(|purpose| token.hash(purpose));
         for (index, hash) in hashes.iter().enumerate() {

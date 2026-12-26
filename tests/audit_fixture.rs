@@ -208,11 +208,11 @@ async fn each_event_is_read_with_current_names() {
          UPDATE accounts SET username = 'test-renamed' WHERE username = 'test-member'",
     )
     .await;
-    expected.push(bare(22, "operator"));
+    expected.push(bare(26, "operator"));
     expected.push(AuditRecord {
         outcome: "denied".to_owned(),
         reason: Some("test_reason".to_owned()),
-        ..bare(23, "unauthenticated")
+        ..bare(27, "unauthenticated")
     });
     expected.reverse();
 

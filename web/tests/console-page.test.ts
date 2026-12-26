@@ -25,10 +25,10 @@ describe("console page", () => {
 
   it("has sign-out and a create form that only scripting can enable", () => {
     expect(html).toContain('<button id="sign-out" class="link" type="button" disabled>');
-    expect(html.match(/<form/g)).toHaveLength(4);
+    expect(html.match(/<form/g)).toHaveLength(7);
     expect(html).toContain('<fieldset id="actions" disabled>');
-    expect(html.match(/<input/g)).toHaveLength(2);
-    expect(html.match(/<input[^>]*autocomplete="off"/g)).toHaveLength(2);
+    expect(html.match(/<input/g)).toHaveLength(3);
+    expect(html.match(/<input[^>]*autocomplete="off"/g)).toHaveLength(3);
     expect(html).toContain('<label for="new-username">');
     expect(html.match(/<a [^>]*>/g)).toEqual([
       '<a href="/console" aria-current="page">',
@@ -39,8 +39,10 @@ describe("console page", () => {
     ]);
   });
 
-  it("has four named dialogs, the destructive ones with safe initial focus", () => {
-    expect(html.match(/<dialog[^>]*aria-labelledby=/g)).toHaveLength(4);
+  it("has seven named dialogs, the destructive ones with safe initial focus", () => {
+    expect(html.match(/<dialog[^>]*aria-labelledby=/g)).toHaveLength(7);
+    expect(html).toContain('<button id="grant-cancel" type="button" autofocus>Cancel</button>');
+    expect(html).toContain('<button id="revoke-cancel" type="button" autofocus>Cancel</button>');
     expect(html).toContain('<button id="recover-cancel" type="button" autofocus>');
     expect(html).toContain('<label for="new-name">New name</label>');
     expect(html).toContain('<button id="disable-cancel" type="button" autofocus>');
@@ -48,6 +50,14 @@ describe("console page", () => {
     const [create, ...others] = html.match(/<dialog[\s\S]*?<\/dialog>/g) ?? [];
     expect(create).toContain('<label for="new-username">Username</label>');
     for (const dialog of others) expect(dialog).not.toMatch(/username/i);
+  });
+
+  it("shows the email errors next to the field, which the server alone checks", () => {
+    expect(html).toContain('<form id="set-email" method="post" novalidate>');
+    expect(html).toContain('<p id="email-message" aria-live="polite"></p>');
+    expect(html).toMatch(/type="text"\s+inputmode="email"\s+aria-describedby="email-rules email-message"/);
+    expect(html).toContain('<button id="email-remove" type="button">');
+    expect(html).not.toContain("maxlength");
   });
 
   it("keeps one status and hides the code and accounts at first", () => {

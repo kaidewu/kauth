@@ -19,13 +19,15 @@ installs on any Kubernetes cluster with Helm.
   installation.
 - **Access by group.** A person enters an application only through a group it allows. Administrators
   get no exception.
-- **OpenID Connect.** Authorization code flow with PKCE S256 and signed ID tokens, for applications
-  that have a backend.
+- **Several administrators.** An administrator can give the role to other accounts and remove it. The
+  first one always keeps it, because recovery from the command line needs that account.
+- **OpenID Connect.** Authorization code flow with PKCE S256, signed ID tokens and renewal, for applications
+  that have a backend, such as [Grafana, Argo CD and Home Assistant](#grafana-argo-cd-and-home-assistant).
 - **A console** for accounts, groups, applications, sessions and security events, in light and dark.
 - **A management API**, described at `/api/v1/openapi.json`.
 
-It does not do social login, SAML, LDAP, user self-registration, a UserInfo endpoint, refresh tokens
-or a proxy for applications that cannot speak OpenID Connect.
+It does not do social login, SAML, LDAP, user self-registration, a UserInfo endpoint or a proxy for
+applications that cannot speak OpenID Connect.
 
 ## Install
 
@@ -142,13 +144,170 @@ All the settings are in [`values.yaml`](deploy/helm/kauth/values.yaml).
    | --- | --- |
    | Issuer | Your public URL, for example `https://auth.example.com` |
    | Flow | Authorization code with PKCE S256 |
-   | Scope | `openid` |
-   | Client authentication | `client_secret_basic` |
+   | Scope | `openid`, plus `profile`, `email`, `groups` and `offline_access` if needed |
+   | Client authentication | `client_secret_basic` or `client_secret_post` |
 
-4. Identify people by `iss` and `sub` together. Kauth sends no username or email.
-5. End the application's session when the ID token expires, after 300 seconds, and ask Kauth again with
-   `prompt=none`. That is how removed access takes effect: Kauth cannot end a session that the
-   application holds.
+   Each scope adds its own claims to the ID token:
+
+   | Scope | Claims |
+   | --- | --- |
+   | `openid` | `sub` and the other sign-in claims, including `sid`, which names the Kauth session |
+   | `profile` | `preferred_username` and `name`, both the username |
+   | `email` | `email` and `email_verified: true` |
+   | `groups` | `groups`: the person's groups that are allowed on this application, sorted |
+   | `offline_access` | No claim. The response also has a refresh token, see step 5 |
+
+   An administrator writes the email of each account, and it is optional. Without one, both email
+   claims are absent. `email_verified: true` means that an administrator wrote the address, not that
+   Kauth checked the mailbox.
+
+   An application that already asks for `profile`, `email` or `groups` starts to receive these claims.
+   Set the person's roles again from each ID token: if you asked for `groups` and the claim is
+   missing, give no role or refuse the sign-in, and never keep the old role.
+
+4. Identify people by `iss` and `sub` together, never by username or email: both can be released and
+   go to another person. Kauth sends no messages.
+
+   Do not link people or give roles by email either. An address can move to another person, and any
+   administrator can write any address, on their own account too, so an application that links by
+   email opens its profiles to them. In Grafana, leave `oauth_allow_insecure_email_lookup` off, its
+   default.
+5. The ID token expires after 300 seconds. Do not keep the application's session past that without
+   asking Kauth again: Kauth cannot end a session that the application holds, so this is how removed
+   access takes effect. There are two ways to ask:
+
+   - send the browser to Kauth with `prompt=none`, or
+   - with the `offline_access` scope, renew from the backend before the 300 seconds end, with
+     `grant_type=refresh_token` and the same client authentication.
+
+   `offline_access` is not offline access: the refresh token ends with the person's Kauth session, at
+   sign-out, after one hour without use and at most twelve hours after the sign-in. An application
+   that already asks for it starts to receive a refresh token.
+
+   - The token does not change when you renew. Store it as a secret.
+   - A renewal that answers `invalid_grant` means: end the application's session.
+   - Renew only while the person is using the application, never on a timer. Each renewal keeps
+     their Kauth session from going idle, including the console of an administrator. On a shared
+     computer, sign out of Kauth before you leave.
+   - If a refresh token may have leaked together with the client secret, revoke the session in the
+     console: that is final. Removing the group or the assignment is not: the same token works again
+     if access returns while the session is live.
+
+## Grafana, Argo CD and Home Assistant
+
+> These settings come from the source code and documentation of Grafana 12.3.0, Argo CD 3.3.0 and
+> `hass-oidc-auth` 1.4.0. They have not been tested against running instances yet.
+
+For each one, register it in the console with its callback, allow the groups that may enter, and put the
+client ID and the secret in its settings. The examples use `https://auth.example.com` for Kauth. Its group
+names are lowercase, so write them the same way in each application.
+
+| | Grafana | Argo CD | Home Assistant |
+| --- | --- | --- | --- |
+| Needs | An email on each account | 3.3 or later | [`hass-oidc-auth`](https://github.com/christiaangoossens/hass-oidc-auth), a community integration |
+| Shows the person as | Username | Email, or the `sub` identifier without one | Username |
+| Applies a change of groups | At the next sign-in | At the next renewal | Never, after the first sign-in |
+| Closes after losing access | Within 5 minutes | Within 5 minutes | It does not. Only new sign-ins stop |
+
+### Grafana
+
+Callback: `https://grafana.example.com/login/generic_oauth`. `root_url` must be the same address.
+
+```ini
+[server]
+root_url = https://grafana.example.com
+
+[auth.generic_oauth]
+enabled = true
+name = Kauth
+client_id = <client ID>
+client_secret = <client secret>
+scopes = openid profile email groups offline_access
+auth_url = https://auth.example.com/oidc/authorize
+token_url = https://auth.example.com/oidc/token
+use_pkce = true
+use_refresh_token = true
+login_attribute_path = preferred_username
+role_attribute_path = contains(groups[*], 'grafana-admins') && 'Admin' || 'Viewer'
+```
+
+- Leave `api_url` empty: Kauth has no UserInfo endpoint.
+- Without an email on the account, Grafana refuses the sign-in.
+- A renewal that fails ends the Grafana session, also when Kauth is down at that moment.
+- A dashboard that refreshes by itself keeps renewing, so while it is open the person's Kauth session does not
+  go idle, up to its twelve hours. An administrator of Kauth should not leave one open.
+- Someone who loses only `grafana-admins` keeps the role until they sign in again. Someone who loses every
+  allowed group is out within five minutes.
+
+### Argo CD
+
+Callback: `https://argocd.example.com/auth/callback`. Put the client secret in the Secret `argocd-secret`,
+under the key `oidc.kauth.clientSecret`.
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-cm
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: argocd
+data:
+  url: https://argocd.example.com
+  oidc.config: |
+    name: Kauth
+    issuer: https://auth.example.com
+    clientID: <client ID>
+    clientSecret: $oidc.kauth.clientSecret
+    requestedScopes: ["openid", "profile", "email", "groups", "offline_access"]
+    enablePKCEAuthentication: true
+    refreshTokenThreshold: 4m
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argocd-rbac-cm
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: argocd
+data:
+  policy.default: role:readonly
+  policy.csv: |
+    g, argocd-admins, role:admin
+```
+
+- `refreshTokenThreshold` must be above zero and below five minutes. Its default is zero, which never renews.
+- Argo CD renews only when it receives a request during the last minutes of the token, four with this
+  setting. After five minutes without any, the person signs in again, without the passkey while their Kauth
+  session lasts.
+- Keep `scopes` in `argocd-rbac-cm` at its default, `[groups]`. With `email` there, whoever gets an address
+  gets its role.
+- The `argocd` command cannot sign in with Kauth: it needs a callback on `http://localhost`, and Kauth
+  accepts only HTTPS. Use an Argo CD API token.
+
+### Home Assistant
+
+Home Assistant has no OpenID Connect of its own. Install the integration, then add this to
+`configuration.yaml` and restart. Callback: `https://home.example.com/auth/oidc/callback`.
+
+```yaml
+auth_oidc:
+  client_id: "<client ID>"
+  client_secret: !secret kauth_client_secret
+  discovery_url: "https://auth.example.com/.well-known/openid-configuration"
+  display_name: "Kauth"
+  roles:
+    admin: "home-admins"
+```
+
+- The integration asks for `profile` and `groups` by itself.
+- The role is set only when Home Assistant creates the person, at the first sign-in. Change it later in
+  Home Assistant.
+- Home Assistant keeps its own session and does not ask Kauth again. To put someone out, remove the group in
+  Kauth and also the person in Home Assistant.
+- Behind a proxy that does not send `X-Forwarded-Proto`, add `force_https: true` under `features`.
+- Leave `automatic_user_linking` off, or turn it on only while you link the people you already have: it links
+  by username, and a username can go to another person.
 
 ## Development
 

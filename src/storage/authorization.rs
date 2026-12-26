@@ -1,15 +1,17 @@
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+use super::account::lock_account;
+use super::renewal::{delete_old_tokens, store_token};
 use super::session::is_live;
 use super::{DependencyError, PostgresStore, audit, decide_access};
 use crate::domain::{
     APPLICATION_ACCESS_SECS, AUTHORIZATION_CODE_SECS, AccountStatus, AuditActor, AuditEvent,
     AuditOperation, AuditOutcome, AuditReason, AuthorizationDecision, AuthorizationRequest,
-    Callbacks, ExchangeRejection, IdentityGrant, SESSION_ABSOLUTE_SECS, TokenRequest,
+    Callbacks, ExchangeRejection, IdentityGrant, SESSION_ABSOLUTE_SECS, Scopes, TokenRequest,
 };
 
-/// What the store decided for a code presented by an authenticated application.
+/// What the store decided for a code or a refresh token of an authenticated application.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExchangeDecision {
     Granted(IdentityGrant),
@@ -75,12 +77,14 @@ impl PostgresStore {
     }
 
     /// Consumes a code at most once. The caller has authenticated the application. A refusal is
-    /// audited and leaves the code as it was.
+    /// audited and leaves the code as it was. `refresh_hash` is stored only when the code was
+    /// granted `offline_access`.
     pub async fn exchange_code(
         &self,
         application_id: Uuid,
         code_hash: Option<&[u8; 32]>,
         request: &TokenRequest,
+        refresh_hash: &[u8; 32],
     ) -> Result<ExchangeDecision, DependencyError> {
         let mut tx = self.pool.begin().await?;
         let code: Option<(Uuid, Uuid)> = match code_hash {
@@ -109,35 +113,35 @@ impl PostgresStore {
             account_id: Some(account_id),
             reason,
         };
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM accounts WHERE id = $1 FOR UPDATE")
-                .bind(account_id)
-                .fetch_one(&mut *tx)
-                .await?;
+        // Name changes wait for this lock, so both belong to the state that is decided.
+        let account = lock_account(&mut tx, account_id).await?;
         let live = is_live(&mut tx, session_id, account_id).await?;
-        if !live && AccountStatus::parse(&status) == Some(AccountStatus::Active) {
+        if !live && account.status == AccountStatus::Active {
             let reason = AuditReason::Exchange(ExchangeRejection::SessionEnded);
             record_exchange(&mut tx, Some(account_id), application_id, Some(reason)).await?;
             tx.commit().await?;
             return Ok(refused(reason));
         }
-        if let Err(denial) = decide_access(&mut tx, account_id, application_id).await? {
-            let reason = AuditReason::Access(denial);
-            record_exchange(&mut tx, Some(account_id), application_id, Some(reason)).await?;
-            tx.commit().await?;
-            return Ok(refused(reason));
-        }
+        let groups = match decide_access(&mut tx, account_id, application_id).await? {
+            Ok(groups) => groups,
+            Err(denial) => {
+                let reason = AuditReason::Access(denial);
+                record_exchange(&mut tx, Some(account_id), application_id, Some(reason)).await?;
+                tx.commit().await?;
+                return Ok(refused(reason));
+            }
+        };
         if !live {
             return Err(DependencyError::Other);
         }
         // The one guard of single use, age, callback and PKCE.
-        let consumed: Option<(Option<String>, i64, i64, i64)> = sqlx::query_as(
+        let consumed: Option<(Option<String>, String, i64, i64, i64)> = sqlx::query_as(
             "UPDATE authorization_codes c SET consumed_at = clock_timestamp() \
              FROM sso_sessions s WHERE s.id = c.session_id AND c.code_hash = $1 \
              AND c.consumed_at IS NULL \
              AND clock_timestamp() - c.decided_at < make_interval(secs => $2) \
              AND c.callback = $3 AND c.code_challenge = $4 \
-             RETURNING c.nonce, floor(extract(epoch FROM c.consumed_at))::bigint, \
+             RETURNING c.nonce, c.scope, floor(extract(epoch FROM c.consumed_at))::bigint, \
              floor(extract(epoch FROM c.decided_at))::bigint + $5, \
              floor(extract(epoch FROM s.authenticated_at))::bigint",
         )
@@ -148,7 +152,7 @@ impl PostgresStore {
         .bind(i64::from(APPLICATION_ACCESS_SECS))
         .fetch_optional(&mut *tx)
         .await?;
-        let Some((nonce, issued_at, expires_at, auth_time)) = consumed else {
+        let Some((nonce, scope, issued_at, expires_at, auth_time)) = consumed else {
             let rejection = why_not_consumed(&mut tx, code_hash, request).await?;
             // The `application_access` success belongs to an issued token only.
             tx.rollback().await?;
@@ -157,6 +161,19 @@ impl PostgresStore {
             record_exchange(&mut conn, Some(account_id), application_id, Some(reason)).await?;
             return Ok(refused(reason));
         };
+        // Before the commit, so that a failure leaves the code unused.
+        let scopes = Scopes::parse(&scope).ok_or(DependencyError::Other)?;
+        if scopes.offline_access {
+            store_token(
+                &mut tx,
+                refresh_hash,
+                account_id,
+                application_id,
+                session_id,
+                scopes,
+            )
+            .await?;
+        }
         record_exchange(&mut tx, Some(account_id), application_id, None).await?;
         tx.commit().await?;
         Ok(ExchangeDecision::Granted(IdentityGrant {
@@ -165,6 +182,11 @@ impl PostgresStore {
             issued_at,
             expires_at,
             auth_time,
+            session_id,
+            scopes,
+            username: account.username,
+            email: account.email,
+            groups,
         }))
     }
 
@@ -242,9 +264,10 @@ impl PostgresStore {
         .bind(f64::from(AUTHORIZATION_CODE_SECS))
         .execute(&mut *tx)
         .await?;
+        delete_old_tokens(&mut tx, account_id).await?;
         sqlx::query(
             "INSERT INTO authorization_codes (code_hash, account_id, application_id, session_id, \
-             callback, code_challenge, nonce) VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             callback, code_challenge, nonce, scope) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(code_hash.as_slice())
         .bind(account_id)
@@ -253,6 +276,7 @@ impl PostgresStore {
         .bind(&request.callback)
         .bind(request.code_challenge.as_slice())
         .bind(request.nonce.as_deref())
+        .bind(request.scopes.to_string())
         .execute(&mut *tx)
         .await?;
         sqlx::query("UPDATE sso_sessions SET last_used_at = clock_timestamp() WHERE id = $1")

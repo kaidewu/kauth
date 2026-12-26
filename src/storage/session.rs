@@ -82,6 +82,37 @@ pub(super) async fn is_live(
     .map_err(Into::into)
 }
 
+/// The times of a recorded use, as Unix seconds of the database clock.
+pub(super) struct SessionUse {
+    pub(super) used_at: i64,
+    pub(super) authenticated_at: i64,
+}
+
+/// Records a use if the session is still live. The caller holds the account row lock.
+pub(super) async fn record_use(
+    conn: &mut PgConnection,
+    session_id: Uuid,
+    account_id: Uuid,
+) -> Result<Option<SessionUse>, DependencyError> {
+    let times: Option<(i64, i64)> = sqlx::query_as(concat!(
+        "UPDATE sso_sessions s SET last_used_at = clock_timestamp() WHERE ",
+        live_conditions!(),
+        " AND s.id = $3 AND s.account_id = $4 \
+         RETURNING floor(extract(epoch FROM s.last_used_at))::bigint, \
+         floor(extract(epoch FROM s.authenticated_at))::bigint"
+    ))
+    .bind(f64::from(SESSION_ABSOLUTE_SECS))
+    .bind(f64::from(SESSION_IDLE_SECS))
+    .bind(session_id)
+    .bind(account_id)
+    .fetch_optional(conn)
+    .await?;
+    Ok(times.map(|(used_at, authenticated_at)| SessionUse {
+        used_at,
+        authenticated_at,
+    }))
+}
+
 impl PostgresStore {
     /// Checks the session and records the use in one statement.
     pub async fn use_session(

@@ -30,12 +30,34 @@ impl fmt::Debug for RenameAccountRequest {
     }
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetEmailRequest {
+    pub email: String,
+}
+
+impl fmt::Debug for SetEmailRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("SetEmailRequest([redacted])")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct AccountResponse {
     pub id: Uuid,
     pub username: String,
+    pub email: Option<String>,
     pub status: AccountStatus,
     pub is_administrator: bool,
+}
+
+/// The list, activation and member answers nest this one.
+impl fmt::Debug for AccountResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AccountResponse")
+            .field("id", &self.id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl From<Account> for AccountResponse {
@@ -43,6 +65,7 @@ impl From<Account> for AccountResponse {
         Self {
             id: account.id,
             username: account.username.as_str().to_owned(),
+            email: account.email.map(|email| email.as_str().to_owned()),
             status: account.status,
             is_administrator: account.is_administrator,
         }
@@ -132,5 +155,42 @@ mod tests {
         .unwrap();
         assert!(!format!("{request:?}").contains("canary"));
         assert!(!format!("{response:?}").contains("canary"));
+    }
+
+    #[test]
+    fn no_debug_output_holds_an_email() {
+        let email = "canary@example.com";
+        let request: SetEmailRequest =
+            serde_json::from_str(r#"{"email":"canary@example.com"}"#).unwrap();
+        let account = || -> AccountResponse {
+            serde_json::from_value(serde_json::json!({
+                "id": "00000000-0000-0000-0000-000000000002", "username": "test-member",
+                "email": email, "status": "pending", "is_administrator": false
+            }))
+            .unwrap()
+        };
+        assert_eq!(account().email.as_deref(), Some(email));
+        let list = AccountListResponse {
+            accounts: vec![account()],
+        };
+        let activation = AccountActivationResponse {
+            account: account(),
+            activation: ActivationCodeResponse {
+                code: String::new(),
+                expires_in_seconds: 600,
+            },
+        };
+        let members = crate::schemas::GroupMemberListResponse {
+            members: vec![account()],
+        };
+        for text in [
+            format!("{request:?}"),
+            format!("{:?}", account()),
+            format!("{list:?}"),
+            format!("{activation:?}"),
+            format!("{members:?}"),
+        ] {
+            assert!(!text.contains("canary"), "{text}");
+        }
     }
 }
