@@ -13,6 +13,7 @@ mod passkeys;
 mod security;
 mod session;
 mod sign_in;
+mod sign_out;
 mod token;
 
 use std::path::{Path, PathBuf};
@@ -31,7 +32,7 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::domain::{PublicOrigin, SigningKey};
 use crate::services::{
     AccountService, ApplicationService, AuditService, AuthorizationService, EnrollmentService,
-    GroupService, PasskeyService, SessionService, SignInService, TokenService,
+    GroupService, PasskeyService, SessionService, SignInService, SignOutService, TokenService,
 };
 use session::{AdministratorSession, CurrentSession};
 
@@ -70,6 +71,7 @@ pub struct PublicServices {
     pub audit: Arc<AuditService>,
     pub authorization: Arc<AuthorizationService>,
     pub token: Arc<TokenService>,
+    pub sign_out: Arc<SignOutService>,
     pub origin: PublicOrigin,
     pub signing_key: Arc<SigningKey>,
 }
@@ -105,6 +107,11 @@ pub fn public_router(web_dir: &Path, services: PublicServices) -> Router {
             services.signing_key,
         ))
         .merge(token::token_router(services.token))
+        .merge(sign_out::sign_out_router(
+            services.sign_out,
+            services.origin.clone(),
+            web_dir,
+        ))
         .merge(enrollment::enrollment_router(services.enrollment))
         .merge(sign_in::sign_in_router(
             services.sign_in,

@@ -5,7 +5,7 @@ use axum::extract::{FromRef, Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
 use axum::response::IntoResponse;
-use axum::routing::{get, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use tracing::Instrument;
 use uuid::Uuid;
@@ -14,10 +14,12 @@ use super::ApiError;
 use super::enrollment::{NO_STORE, accept};
 use super::origin::require_same_origin;
 use super::session::AdministratorSession;
-use crate::domain::{ApplicationName, ApplicationRejection, Callbacks, PublicOrigin};
+use crate::domain::{
+    ApplicationName, ApplicationRejection, Callbacks, PublicOrigin, SignOutAddresses,
+};
 use crate::schemas::{
-    ApplicationListResponse, ApplicationRegistrationResponse, GroupListResponse,
-    RegisterApplicationRequest,
+    ApplicationListResponse, ApplicationRegistrationResponse, ApplicationResponse,
+    EditApplicationRequest, GroupListResponse, RegisterApplicationRequest,
 };
 use crate::services::{AccountError, ApplicationError, ApplicationService, SessionService};
 
@@ -43,6 +45,11 @@ where
 {
     Router::new()
         .route("/api/v1/applications", get(list).post(register))
+        .route("/api/v1/applications/{client_id}", put(edit).delete(delete))
+        .route(
+            "/api/v1/applications/{client_id}/secret",
+            post(renew_secret),
+        )
         .route("/api/v1/applications/{client_id}/groups", get(list_groups))
         .route(
             "/api/v1/applications/{client_id}/groups/{group_id}",
@@ -53,6 +60,10 @@ where
             applications,
             sessions,
         })
+}
+
+fn sign_out_addresses(raw: &[String]) -> Result<SignOutAddresses, ApiError> {
+    SignOutAddresses::parse(raw).map_err(|_| ApiError::InvalidRequest)
 }
 
 // `AdministratorSession` stays the first fallible extractor, as for accounts.
@@ -78,11 +89,12 @@ async fn register(
     let request = accept(query, body)?;
     let name = ApplicationName::parse(&request.name).map_err(|_| ApiError::InvalidRequest)?;
     let callbacks = Callbacks::parse(&request.callbacks).map_err(|_| ApiError::InvalidRequest)?;
+    let sign_out = sign_out_addresses(&request.sign_out_addresses)?;
     // Spawned so a client disconnect cannot drop the denial audit write.
     let register = async move {
         state
             .applications
-            .register(&session, &name, &callbacks)
+            .register(&session, &name, &callbacks, &sign_out)
             .await
     };
     let (application, secret) = tokio::spawn(register.in_current_span())
@@ -90,6 +102,70 @@ async fn register(
         .map_err(|_| ApiError::Internal)??;
     Ok((
         StatusCode::CREATED,
+        NO_STORE,
+        Json(ApplicationRegistrationResponse::new(application, &secret)),
+    ))
+}
+
+async fn edit(
+    State(state): State<ApplicationsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+    body: Result<Json<EditApplicationRequest>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let request = accept(query, body)?;
+    let Ok(Path(application)) = id else {
+        return Err(ApiError::InvalidRequest);
+    };
+    let name = ApplicationName::parse(&request.name).map_err(|_| ApiError::InvalidRequest)?;
+    let callbacks = Callbacks::parse(&request.callbacks).map_err(|_| ApiError::InvalidRequest)?;
+    let sign_out = sign_out_addresses(&request.sign_out_addresses)?;
+    // Spawned so a client disconnect cannot drop the denial audit write.
+    let edit = async move {
+        state
+            .applications
+            .edit(&session, application, &name, &callbacks, &sign_out)
+            .await
+    };
+    let edited = tokio::spawn(edit.in_current_span())
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    Ok((NO_STORE, Json(ApplicationResponse::from(edited))))
+}
+
+async fn delete(
+    State(state): State<ApplicationsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (None, Ok(Path(application))) = (query, id) else {
+        return Err(ApiError::InvalidRequest);
+    };
+    // Spawned so a client disconnect cannot drop the denial audit write.
+    let delete = async move { state.applications.delete(&session, application).await };
+    tokio::spawn(delete.in_current_span())
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    Ok((StatusCode::NO_CONTENT, NO_STORE))
+}
+
+async fn renew_secret(
+    State(state): State<ApplicationsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (None, Ok(Path(application))) = (query, id) else {
+        return Err(ApiError::InvalidRequest);
+    };
+    // Spawned so a client disconnect cannot drop the denial audit write.
+    let renew = async move { state.applications.renew_secret(&session, application).await };
+    let (application, secret) = tokio::spawn(renew.in_current_span())
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    Ok((
         NO_STORE,
         Json(ApplicationRegistrationResponse::new(application, &secret)),
     ))

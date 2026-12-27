@@ -37,6 +37,11 @@
   white-space: nowrap;
 }
 
+/* Focused by a script, so that the new state is read out. */
+.entry h1:focus {
+  outline: none;
+}
+
 .entry fieldset {
   display: grid;
   gap: 0.375rem;
@@ -62,6 +67,11 @@
 
 .entry #status {
   min-block-size: 1lh;
+}
+
+/* Before the buttons, so that "Try again" is the next stop; empty, it must leave no gap. */
+.entry #status:empty:has(+ .pair) {
+  position: absolute;
 }
 
 #session {

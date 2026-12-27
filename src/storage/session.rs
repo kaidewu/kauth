@@ -5,7 +5,8 @@ use super::account::lock_actor_and_target;
 use super::{DependencyError, PostgresStore, audit};
 use crate::domain::{
     AccountRejection, ActiveSession, AuditActor, AuditEvent, AuditOperation, AuditOutcome,
-    AuditReason, SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS, SessionRecord, Username,
+    AuditReason, SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS, SessionRecord, SignOutAddresses,
+    SignOutClaim, SignOutDecision, Username,
 };
 
 /// A live session aliased `s`, with the absolute limit as `$1` and the idle limit as `$2`.
@@ -23,6 +24,7 @@ pub(super) async fn end_and_audit(
     conn: &mut PgConnection,
     token_hash: &[u8; 32],
     actor: Option<Uuid>,
+    application_id: Option<Uuid>,
 ) -> Result<bool, DependencyError> {
     let owner: Option<Uuid> = sqlx::query_scalar(
         "UPDATE sso_sessions SET ended_at = clock_timestamp() \
@@ -40,7 +42,7 @@ pub(super) async fn end_and_audit(
         target: Some(owner),
         outcome: AuditOutcome::Success,
     };
-    audit::record(conn, event).await?;
+    audit::record_for_application(conn, event, application_id, None).await?;
     Ok(true)
 }
 
@@ -242,8 +244,119 @@ impl PostgresStore {
         .bind(token_hash.as_slice())
         .execute(&mut *tx)
         .await?;
-        let ended = end_and_audit(&mut tx, token_hash, None).await?;
+        let ended = end_and_audit(&mut tx, token_hash, None, None).await?;
         tx.commit().await?;
         Ok(ended)
     }
+
+    /// Sign-out asked for by an application. Ends the session at once when the claim proves it is
+    /// about that session, or when `confirmed`. A live session is otherwise left exactly as it was:
+    /// reading it is not a use.
+    pub async fn sign_out(
+        &self,
+        token_hash: Option<&[u8; 32]>,
+        claim: &SignOutClaim,
+        confirmed: bool,
+    ) -> Result<SignOutDecision, DependencyError> {
+        let mut tx = self.pool.begin().await?;
+        let session = match token_hash {
+            Some(hash) => open_session(&mut tx, hash).await?,
+            None => None,
+        };
+        let live = session.as_ref().is_some_and(|session| session.live);
+        let of_session = claim.hint.is_some_and(|hint| {
+            session.as_ref().is_some_and(|session| {
+                session.id == hint.session_id && session.account_id == hint.account_id
+            })
+        });
+        let registered: Option<Vec<String>> = match claim.application_id {
+            Some(application) => {
+                // Locked only for a live session, so that a delete of the application waits or is
+                // seen. Anyone can reach this without one.
+                let statement = if live {
+                    "SELECT sign_out_addresses FROM applications WHERE id = $1 FOR KEY SHARE"
+                } else {
+                    "SELECT sign_out_addresses FROM applications WHERE id = $1"
+                };
+                sqlx::query_scalar(statement)
+                    .bind(application)
+                    .fetch_optional(&mut *tx)
+                    .await?
+            }
+            None => None,
+        };
+        let known = registered.is_some();
+        let proven = claim.hint.is_some() && known;
+        let matches = proven && of_session;
+        if let Some(session) = session.as_ref()
+            && session.live
+            && !matches
+            && !confirmed
+        {
+            let username =
+                Username::parse(&session.username).map_err(|_| DependencyError::Other)?;
+            return Ok(SignOutDecision::Confirm { username });
+        }
+        let return_to = match (registered, &claim.return_to) {
+            (Some(registered), Some(asked)) => SignOutAddresses::parse(&registered)
+                .map_err(|_| DependencyError::Other)?
+                .find(asked)
+                .cloned(),
+            _ => None,
+        };
+        // A dead session is ended unasked, so only its own token names an application there.
+        let named = claim.application_id.filter(|_| matches || (live && known));
+        let ended = match token_hash {
+            Some(hash) if session.is_some() => end_and_audit(&mut tx, hash, None, named).await?,
+            _ => false,
+        };
+        tx.commit().await?;
+        Ok(SignOutDecision::SignedOut {
+            ended,
+            proven,
+            return_to,
+        })
+    }
+}
+
+/// A session that has not been ended, live or not.
+struct OpenSession {
+    id: Uuid,
+    account_id: Uuid,
+    username: String,
+    /// Within both limits, and of an active account.
+    live: bool,
+}
+
+/// Locks the owner's account row, then reads the session.
+async fn open_session(
+    conn: &mut PgConnection,
+    token_hash: &[u8; 32],
+) -> Result<Option<OpenSession>, DependencyError> {
+    sqlx::query(
+        "SELECT id FROM accounts WHERE id = \
+         (SELECT account_id FROM sso_sessions WHERE token_hash = $1 AND ended_at IS NULL) \
+         FOR UPDATE",
+    )
+    .bind(token_hash.as_slice())
+    .execute(&mut *conn)
+    .await?;
+    // Its own statement: the snapshot must follow the wait for the lock.
+    let row: Option<(Uuid, Uuid, String, bool)> = sqlx::query_as(concat!(
+        "SELECT s.id, s.account_id, a.username, (",
+        live_conditions!(),
+        " AND a.status = 'active') FROM sso_sessions s JOIN accounts a ON a.id = s.account_id \
+         WHERE s.token_hash = $3 AND s.ended_at IS NULL"
+    ))
+    .bind(f64::from(SESSION_ABSOLUTE_SECS))
+    .bind(f64::from(SESSION_IDLE_SECS))
+    .bind(token_hash.as_slice())
+    .fetch_optional(conn)
+    .await?;
+    Ok(row.map(|(id, account_id, username, live)| OpenSession {
+        id,
+        account_id,
+        username,
+        live,
+    }))
 }

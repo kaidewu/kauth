@@ -2,14 +2,17 @@ mod common;
 
 use std::time::Duration;
 
+use common::attestation::register;
+use common::http::ORIGIN;
 use common::{ActorAuditRow, TestDatabase, account_audit_rows, count, execute};
 use kauth::domain::{
     Account, AccountRejection, AccountStatus, ActiveSession, Email, EnrollmentCode,
-    EnrollmentRejection, GroupName, Username,
+    EnrollmentRejection, GroupName, PublicOrigin, Username, relying_party,
 };
 use kauth::storage::{BootstrapOutcome, DependencyError, PostgresStore, ReissueOutcome};
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
+use webauthn_rs::prelude::Passkey;
 
 const ADMIN: Uuid = Uuid::from_u128(1);
 
@@ -437,6 +440,14 @@ async fn account_mutations_lock_in_id_order() {
         })
         .await;
         assert!(matches!(disabled, Ok(Ok(_))), "{disabled:?}");
+
+        let acting = session(&mut raw, &store, actor, [8; 32]).await;
+        let other = store.clone();
+        let reactivated = waits_without_holding_the_higher_id(&database, low, high, async move {
+            other.reactivate_account(&acting, target).await
+        })
+        .await;
+        assert!(matches!(reactivated, Ok(Ok(_))), "{reactivated:?}");
         drop((store, raw));
         database.drop_database().await;
     }
@@ -1109,5 +1120,369 @@ async fn the_database_holds_the_email_rule_of_the_parser() {
         assert_eq!(stored.is_ok(), accepted, "{value}");
     }
     drop((store, raw));
+    database.drop_database().await;
+}
+
+const MEMBERSHIPS: &str = "SELECT m::text FROM group_members m ORDER BY group_id, account_id";
+const REACTIVATE: &str = "account_reactivate";
+
+fn passkey(account_id: Uuid, credential_id: &[u8]) -> Passkey {
+    let origin = PublicOrigin::parse(ORIGIN).expect("origin");
+    let webauthn = relying_party(&origin).expect("relying party");
+    register(&webauthn, account_id, credential_id)
+}
+
+async fn reactivations(raw: &mut PgConnection) -> Vec<ActorAuditRow> {
+    let rows = account_audit_rows(raw).await;
+    rows.into_iter().filter(|r| r.0 == REACTIVATE).collect()
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_reactivation_with_a_passkey_returns_the_account_as_it_was() {
+    let (database, store, mut raw) = with_admin().await;
+    let member = Uuid::from_u128(2);
+    insert(&mut raw, member, "test-member", "active", true).await;
+    credentials(&mut raw, member).await;
+    execute(
+        &mut raw,
+        "UPDATE accounts SET email = 'test-member@example.com', is_administrator = true \
+         WHERE username = 'test-member'",
+    )
+    .await;
+    let acting = session(&mut raw, &store, ADMIN, [1; 32]).await;
+    let group = GroupName::parse("test-group").expect("synthetic group name");
+    let group = store.create_group(&acting, &group).await;
+    let group = group.expect("create group").expect("accepted").id;
+    let added = store.add_group_member(&acting, group, member).await;
+    assert_eq!(added, Ok(Ok(true)));
+    let before = texts(&mut raw, ACCOUNTS).await;
+    let disabled = store.disable_account(ADMIN, member).await;
+    let disabled = disabled.expect("disable").expect("accepted");
+    let sessions = texts(&mut raw, SESSIONS).await;
+    let passkeys = texts(&mut raw, PASSKEYS).await;
+    let memberships = texts(&mut raw, MEMBERSHIPS).await;
+
+    let returned = store.reactivate_account(&acting, member).await;
+    let expected = Account {
+        status: AccountStatus::Active,
+        ..disabled
+    };
+    assert_eq!(returned.expect("reactivate"), Ok(expected));
+    // Byte for byte: id, name, email, role and `activated_at` too.
+    assert_eq!(texts(&mut raw, ACCOUNTS).await, before);
+    assert_eq!(texts(&mut raw, SESSIONS).await, sessions);
+    assert_eq!(texts(&mut raw, PASSKEYS).await, passkeys);
+    assert_eq!(texts(&mut raw, MEMBERSHIPS).await, memberships);
+    let expected = row(REACTIVATE, Some(member), None);
+    assert_eq!(reactivations(&mut raw).await, [expected]);
+    drop((store, raw));
+    database.drop_database().await;
+}
+
+/// Without a passkey the account returns as pending, for both purposes of a code. The code from
+/// before and an enrollment opened with it stay dead.
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_reactivation_without_a_passkey_retires_the_old_code() {
+    let (database, store, mut raw) = with_admin().await;
+    let acting = session(&mut raw, &store, ADMIN, [1; 32]).await;
+    for (username, recovered) in [("test-new", false), ("test-recovered", true)] {
+        let (member, mut code) = create(&store, username).await;
+        let mut purpose = "activation";
+        if recovered {
+            sqlx::query(
+                "UPDATE accounts SET status = 'active', activated_at = now() WHERE id = $1",
+            )
+            .bind(member.id)
+            .execute(&mut raw)
+            .await
+            .expect("activate");
+            let issued = store.recover_account(&acting, member.id).await;
+            code = issued.expect("recover").expect("accepted").1;
+            purpose = "recovery";
+        }
+        let username = name(username);
+        let open = store.verify_code(&username, &code).await;
+        let open = open.expect("verify").expect("accepted");
+        let disabled = store.disable_account(ADMIN, member.id).await;
+        assert!(disabled.expect("disable").is_ok());
+
+        let returned = store.reactivate_account(&acting, member.id).await;
+        let returned = returned.expect("reactivate").expect("accepted");
+        assert_eq!(returned.status, AccountStatus::Pending);
+
+        let tried = store.verify_code(&username, &code).await.expect("verify");
+        assert_eq!(tried.err(), Some(EnrollmentRejection::Consumed));
+        let events: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_events WHERE operation = 'enrollment_code_verify' \
+             AND reason = 'consumed' AND target_account_id = $1",
+        )
+        .bind(member.id)
+        .fetch_one(&mut raw)
+        .await
+        .expect("events");
+        assert_eq!(events, 1);
+        let key = passkey(member.id, username.as_str().as_bytes());
+        let finished = store
+            .complete_enrollment(member.id, open.code_id, &key)
+            .await;
+        assert_eq!(
+            finished.expect("complete"),
+            Err(EnrollmentRejection::Consumed)
+        );
+
+        let issued = store.reissue_activation_code(&acting, member.id).await;
+        let new = issued.expect("reissue").expect("accepted").1;
+        let stored: String =
+            sqlx::query_scalar("SELECT purpose FROM enrollment_codes WHERE account_id = $1")
+                .bind(member.id)
+                .fetch_one(&mut raw)
+                .await
+                .expect("purpose");
+        assert_eq!(stored, purpose);
+        let verified = store.verify_code(&username, &new).await.expect("verify");
+        let verified = verified.expect("accepted");
+        let finished = store
+            .complete_enrollment(member.id, verified.code_id, &key)
+            .await;
+        assert_eq!(finished.expect("complete"), Ok(()));
+    }
+    drop((store, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn an_account_that_is_not_disabled_keeps_its_code_and_leaves_no_event() {
+    let (database, store, mut raw) = with_admin().await;
+    let acting = session(&mut raw, &store, ADMIN, [1; 32]).await;
+    let (pending, code) = create(&store, "test-member").await;
+    let active = store.accounts().await.expect("list");
+    let active = active.into_iter().find(|a| a.id == ADMIN).expect("admin");
+    for account in [pending, active] {
+        let audits = texts(&mut raw, AUDITS).await;
+        let codes_before = codes(&mut raw).await;
+        let returned = store.reactivate_account(&acting, account.id).await;
+        assert_eq!(returned.expect("reactivate"), Ok(account));
+        assert_eq!(texts(&mut raw, AUDITS).await, audits);
+        assert_eq!(codes(&mut raw).await, codes_before);
+    }
+    let verified = store.verify_code(&name("test-member"), &code).await;
+    assert!(verified.expect("verify").is_ok());
+    drop((store, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn every_refused_reactivation_is_audited_and_changes_nothing() {
+    let (database, store, mut raw) = with_admin().await;
+    let (active, disabled) = (Uuid::from_u128(2), Uuid::from_u128(3));
+    insert(&mut raw, active, "test-active", "active", true).await;
+    insert(&mut raw, disabled, "test-disabled", "disabled", true).await;
+    let (pending, code) = create(&store, "test-pending").await;
+    let ended = session(&mut raw, &store, ADMIN, [1; 32]).await;
+    execute(&mut raw, "UPDATE sso_sessions SET ended_at = now()").await;
+    let accounts = texts(&mut raw, ACCOUNTS).await;
+    let codes_before = codes(&mut raw).await;
+    let mut expected = Vec::new();
+    // An ended session learns nothing, also about an account that needs no change.
+    let refused = AccountRejection::ActorSessionEnded;
+    for target in [active, pending.id, disabled] {
+        let outcome = store.reactivate_account(&ended, target).await;
+        assert_eq!(outcome.expect("reactivate"), Err(refused));
+        expected.push(row(REACTIVATE, Some(target), Some(refused.as_str())));
+        assert_eq!(reactivations(&mut raw).await, expected);
+    }
+    let acting = session(&mut raw, &store, ADMIN, [2; 32]).await;
+    let unknown = AccountRejection::UnknownAccount;
+    let outcome = store.reactivate_account(&acting, Uuid::new_v4()).await;
+    assert_eq!(outcome.expect("reactivate"), Err(unknown));
+    expected.push(row(REACTIVATE, None, Some(unknown.as_str())));
+    let mut member = acting.clone();
+    member.account_id = active;
+    let refused = AccountRejection::ActorNotAdministrator;
+    let outcome = store.reactivate_account(&member, disabled).await;
+    assert_eq!(outcome.expect("reactivate"), Err(refused));
+    let mut denied = row(REACTIVATE, None, Some(refused.as_str()));
+    denied.3 = Some(active);
+    expected.push(denied);
+    assert_eq!(reactivations(&mut raw).await, expected);
+    assert_eq!(texts(&mut raw, ACCOUNTS).await, accounts);
+    assert_eq!(codes(&mut raw).await, codes_before);
+    let verified = store.verify_code(&name("test-pending"), &code).await;
+    assert!(verified.expect("verify").is_ok());
+    drop((store, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_failed_audit_insert_keeps_the_account_disabled_and_its_code() {
+    let (database, store, mut raw) = with_admin().await;
+    let acting = session(&mut raw, &store, ADMIN, [1; 32]).await;
+    let (member, _) = create(&store, "test-member").await;
+    let disabled = store.disable_account(ADMIN, member.id).await;
+    assert!(disabled.expect("disable").is_ok());
+    let accounts = texts(&mut raw, ACCOUNTS).await;
+    let codes_before = codes(&mut raw).await;
+    execute(
+        &mut raw,
+        "ALTER TABLE audit_events ADD CONSTRAINT blocked \
+         CHECK (operation <> 'account_reactivate') NOT VALID",
+    )
+    .await;
+    let outcome = store.reactivate_account(&acting, member.id).await;
+    assert_eq!(outcome, Err(DependencyError::Other));
+    assert_eq!(texts(&mut raw, ACCOUNTS).await, accounts);
+    assert_eq!(codes(&mut raw).await, codes_before);
+    drop((store, raw));
+    database.drop_database().await;
+}
+
+/// Reactivates while another transaction holds the actor's row and applies `meanwhile`.
+async fn reactivate_behind(
+    database: &TestDatabase,
+    store: &PostgresStore,
+    acting: ActiveSession,
+    target: Uuid,
+    meanwhile: &'static str,
+) -> Result<Result<Account, AccountRejection>, DependencyError> {
+    let mut holder = database.raw().await;
+    let mut held = holder.begin().await.expect("begin");
+    sqlx::query("SELECT id FROM accounts WHERE id = $1 FOR UPDATE")
+        .bind(ADMIN)
+        .execute(&mut *held)
+        .await
+        .expect("hold the actor");
+    let other = store.clone();
+    let call = tokio::spawn(async move { other.reactivate_account(&acting, target).await });
+    let mut probe = database.raw().await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while count_waiting(&mut probe).await == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the call waits");
+    execute(&mut held, meanwhile).await;
+    held.commit().await.expect("release");
+    call.await.expect("join")
+}
+
+async fn count_waiting(probe: &mut PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM pg_stat_activity \
+         WHERE datname = current_database() AND wait_event_type = 'Lock'",
+    )
+    .fetch_one(probe)
+    .await
+    .expect("activity")
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn an_actor_demoted_or_signed_out_while_waiting_is_refused() {
+    let (database, store, mut raw) = with_admin().await;
+    let member = Uuid::from_u128(2);
+    insert(&mut raw, member, "test-member", "disabled", true).await;
+    let mut expected = Vec::new();
+    for (meanwhile, refused, target) in [
+        (
+            "UPDATE sso_sessions SET ended_at = now()",
+            AccountRejection::ActorSessionEnded,
+            Some(member),
+        ),
+        (
+            "UPDATE accounts SET is_administrator = false WHERE username = 'test-admin'",
+            AccountRejection::ActorNotAdministrator,
+            None,
+        ),
+    ] {
+        let token = if target.is_some() { [1; 32] } else { [2; 32] };
+        let acting = session(&mut raw, &store, ADMIN, token).await;
+        let outcome = reactivate_behind(&database, &store, acting, member, meanwhile).await;
+        assert_eq!(outcome.expect("reactivate"), Err(refused));
+        expected.push(row(REACTIVATE, target, Some(refused.as_str())));
+        assert_eq!(reactivations(&mut raw).await, expected);
+    }
+    drop((store, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn two_reactivations_at_once_leave_one_event() {
+    let (database, store, mut raw) = with_admin().await;
+    let (second, member) = (Uuid::from_u128(2), Uuid::from_u128(3));
+    insert(&mut raw, second, "test-second", "active", true).await;
+    execute(&mut raw, "UPDATE accounts SET is_administrator = true").await;
+    insert(&mut raw, member, "test-member", "disabled", true).await;
+    let first = session(&mut raw, &store, ADMIN, [1; 32]).await;
+    let last = session(&mut raw, &store, second, [2; 32]).await;
+    let other = database.store().await;
+    other.ping().await.expect("warm up");
+    let (a, b) = tokio::join!(
+        store.reactivate_account(&first, member),
+        other.reactivate_account(&last, member),
+    );
+    for outcome in [a, b] {
+        let account = outcome.expect("reactivate").expect("accepted");
+        assert_eq!(account.status, AccountStatus::Pending);
+    }
+    assert_eq!(reactivations(&mut raw).await.len(), 1);
+    drop((store, other, raw));
+    database.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn reactivating_against_disabling_stays_consistent() {
+    let (database, store, mut raw) = with_admin().await;
+    let member = Uuid::from_u128(2);
+    insert(&mut raw, member, "test-member", "active", true).await;
+    credentials(&mut raw, member).await;
+    let acting = session(&mut raw, &store, ADMIN, [1; 32]).await;
+    let other = database.store().await;
+    other.ping().await.expect("warm up");
+    for round in 1..=20 {
+        let disabled = store.disable_account(ADMIN, member).await;
+        assert!(disabled.expect("disable").is_ok());
+        let (returned, disabled) = tokio::join!(
+            store.reactivate_account(&acting, member),
+            other.disable_account(ADMIN, member),
+        );
+        assert!(returned.expect("reactivate").is_ok(), "round {round}");
+        assert!(disabled.expect("disable").is_ok(), "round {round}");
+        let last: String = sqlx::query_scalar(
+            "SELECT operation FROM audit_events WHERE target_account_id = $1 \
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(member)
+        .fetch_one(&mut raw)
+        .await
+        .expect("last event");
+        let status: String = sqlx::query_scalar("SELECT status FROM accounts WHERE id = $1")
+            .bind(member)
+            .fetch_one(&mut raw)
+            .await
+            .expect("status");
+        let expected = if last == REACTIVATE {
+            "active"
+        } else {
+            "disabled"
+        };
+        assert_eq!(status, expected, "round {round}");
+        let open: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM sso_sessions WHERE account_id = $1 AND ended_at IS NULL",
+        )
+        .bind(member)
+        .fetch_one(&mut raw)
+        .await
+        .expect("open");
+        assert_eq!(open, 0);
+    }
+    drop((store, other, raw));
     database.drop_database().await;
 }

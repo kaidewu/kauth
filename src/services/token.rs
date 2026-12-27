@@ -4,8 +4,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
 use crate::domain::{
-    AuditReason, BrowserToken, ClientCredentials, Email, GrantRequest, IdentityGrant, PublicOrigin,
-    RenewalRejection, SigningKey, TokenError, TokenPurpose,
+    AccessDenial, AuditReason, BrowserToken, ClientCredentials, Email, GrantRequest, IdentityGrant,
+    PublicOrigin, RenewalRejection, SigningKey, TokenError, TokenPurpose,
 };
 use crate::schemas::{AccessTokenClaims, IdTokenClaims, TokenResponse, UserInfoResponse};
 use crate::storage::{Dependencies, DependencyError, ExchangeDecision, SharedDependencies};
@@ -105,6 +105,11 @@ impl TokenService {
         let decision = decision.map_err(unavailable("postgres"))?;
         let grant = match decision {
             ExchangeDecision::Granted(grant) => grant,
+            // Deleted since the client was authenticated.
+            ExchangeDecision::Refused {
+                reason: AuditReason::Access(AccessDenial::UnknownApplication),
+                ..
+            } => return Err(client_refused()),
             ExchangeDecision::Refused { account_id, reason } => {
                 tracing::info!(
                     event = "token_refused",

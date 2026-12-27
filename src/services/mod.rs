@@ -9,6 +9,7 @@ pub mod health;
 pub mod passkey;
 pub mod session;
 pub mod sign_in;
+pub mod sign_out;
 pub mod token;
 
 pub use account::{AccountError, AccountService};
@@ -22,4 +23,5 @@ pub use health::HealthService;
 pub use passkey::{PasskeyError, PasskeyService, Purpose};
 pub use session::SessionService;
 pub use sign_in::{SignInError, SignInService};
+pub use sign_out::{SignOutAnswer, SignOutFailure, SignOutService};
 pub use token::{TokenFailure, TokenService};

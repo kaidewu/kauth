@@ -71,6 +71,22 @@ pub(super) async fn store_code(
     audit::record(conn, event).await
 }
 
+/// Makes an unused code of the account count as consumed, also for an enrollment already open
+/// with it. The caller holds the account row lock.
+pub(super) async fn retire_code(
+    conn: &mut PgConnection,
+    account_id: Uuid,
+) -> Result<(), DependencyError> {
+    sqlx::query(
+        "UPDATE enrollment_codes SET consumed_at = clock_timestamp() \
+         WHERE account_id = $1 AND consumed_at IS NULL",
+    )
+    .bind(account_id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Issues a new code if the target is pending, first activation or recovery. Locks the actor and the target; the
 /// caller commits, also on an audited rejection.
 pub(super) async fn reissue_code(

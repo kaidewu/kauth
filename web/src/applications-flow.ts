@@ -21,7 +21,11 @@ export type ApplicationNotice =
   | "group_removed_unread"
   | "not_found"
   | "change_unknown"
-  | "signed_out";
+  | "signed_out"
+  | "edited"
+  | "secret_renewed"
+  | "secret_unknown"
+  | "deleted";
 
 export interface ApplicationState {
   name: ApplicationNotice;
@@ -46,6 +50,8 @@ export interface ApplicationsDependencies {
     showApplications(applications?: ApplicationResponse[]): void;
     /** The only copy of the client secret; `undefined` destroys it. */
     showResult(registration?: ApplicationRegistrationResponse): void;
+    /** The shown secret keeps its value. */
+    renameResult(name: string): void;
     showGroups(panel?: GroupPanel): void;
     focusGroups(): void;
     resetForm(): void;
@@ -69,7 +75,10 @@ export function createApplicationsFlow({ api, groups, navigate, view }: Applicat
   let visit = 0;
   // The application whose allowed groups are on screen.
   let opened: ApplicationResponse | undefined;
-  let secretShown = false;
+  // The client id of the shown secret; the secret itself stays in the view.
+  let secretOf: string | undefined;
+  // A renewal without answer survives `hidden`: the old secret may be dead.
+  let renewing = false;
   // Groups read for a panel that was closed meanwhile are dropped.
   let look = 0;
 
@@ -80,7 +89,7 @@ export function createApplicationsFlow({ api, groups, navigate, view }: Applicat
   }
 
   function clearResult(): void {
-    secretShown = false;
+    secretOf = undefined;
     view.showResult();
   }
 
@@ -107,7 +116,7 @@ export function createApplicationsFlow({ api, groups, navigate, view }: Applicat
 
   /** A refused panel call. Leaving would destroy a shown secret, so then the page stays. */
   function signedOut(): void {
-    if (!secretShown) return leave();
+    if (secretOf === undefined) return leave();
     closePanel();
     finish("signed_out");
   }
@@ -136,6 +145,15 @@ export function createApplicationsFlow({ api, groups, navigate, view }: Applicat
     if (drawn === "left") return;
     if (drawn !== "shown" && refused(drawn)) return signedOut();
     finish("not_found", drawn !== "shown");
+  }
+
+  /** A change without a known outcome: the commit may have happened. */
+  async function unknownChange(turn: number): Promise<void> {
+    closePanel();
+    const drawn = await drawList(turn);
+    if (drawn === "left") return;
+    if (drawn !== "shown" && refused(drawn)) return signedOut();
+    finish("change_unknown", drawn !== "shown");
   }
 
   function start(): number | undefined {
@@ -182,22 +200,106 @@ export function createApplicationsFlow({ api, groups, navigate, view }: Applicat
     if (drawn === "left") return;
     if (drawn !== "shown" && refused(drawn)) return leave();
     busy = false;
-    view.show({ name: drawn === "shown" ? "ready" : "list_failed" });
+    if (drawn !== "shown") return view.show({ name: "list_failed" });
+    if (!renewing) return view.show({ name: "ready" });
+    renewing = false;
+    view.show({ name: "secret_unknown" }, true);
+  }
+
+  async function edit(name: string, callbacks: string, signOutAddresses: string): Promise<void> {
+    const application = opened;
+    if (!application) return;
+    const turn = start();
+    if (turn === undefined) return;
+    const answer = await api.edit(application.client_id, {
+      name,
+      callbacks: lines(callbacks),
+      sign_out_addresses: lines(signOutAddresses),
+    });
+    if (turn !== visit) return;
+    if (!answer.ok) {
+      const { error } = answer;
+      if (refused(error)) return signedOut();
+      if (error === "not_found") return gone(turn);
+      if (error === "application_name_taken" || error === "invalid_request") return finish(error);
+      // Also `unavailable`.
+      return unknownChange(turn);
+    }
+    if (secretOf === application.client_id) view.renameResult(answer.value.name);
+    let drawn = await drawList(turn);
+    if (drawn === "shown") drawn = await drawPanel(answer.value, turn);
+    if (drawn === "left") return;
+    if (drawn !== "shown") closePanel();
+    finish("edited", drawn !== "shown");
+  }
+
+  async function renewSecret(): Promise<void> {
+    const application = opened;
+    if (!application) return;
+    const turn = start();
+    if (turn === undefined) return;
+    renewing = true;
+    const answer = await api.renewSecret(application.client_id);
+    if (turn !== visit) return;
+    renewing = false;
+    if (answer.ok) {
+      secretOf = application.client_id;
+      view.showResult(answer.value);
+      return finish("secret_renewed");
+    }
+    if (refused(answer.error)) return signedOut();
+    if (answer.error === "not_found") return gone(turn);
+    if (secretOf === application.client_id) clearResult();
+    finish("secret_unknown");
+  }
+
+  async function remove(): Promise<void> {
+    const application = opened;
+    if (!application) return;
+    const turn = start();
+    if (turn === undefined) return;
+    const answer = await api.remove(application.client_id);
+    if (turn !== visit) return;
+    // Gone either way, so its secret is dead. Another application's secret stays.
+    if (answer.ok || answer.error === "not_found") {
+      if (secretOf === application.client_id) clearResult();
+    }
+    if (!answer.ok) {
+      if (refused(answer.error)) return signedOut();
+      if (answer.error === "not_found") return gone(turn);
+      return unknownChange(turn);
+    }
+    closePanel();
+    const drawn = await drawList(turn);
+    if (drawn === "left") return;
+    // Never leaves on a failed read: another secret may be on screen.
+    finish("deleted", drawn !== "shown");
   }
 
   return {
     load,
+    edit,
+    renewSecret,
+    remove,
     /** Answers the application only when it was registered. */
-    async register(name: string, callbacks: string): Promise<ApplicationResponse | undefined> {
+    async register(
+      name: string,
+      callbacks: string,
+      signOutAddresses = "",
+    ): Promise<ApplicationResponse | undefined> {
       if (busy) return;
       busy = true;
       view.show({ name: "working" });
       const turn = visit;
-      const answer = await api.register({ name, callbacks: lines(callbacks) });
+      const answer = await api.register({
+        name,
+        callbacks: lines(callbacks),
+        sign_out_addresses: lines(signOutAddresses),
+      });
       if (turn !== visit) return;
       let notice: ApplicationNotice = "registered";
       if (answer.ok) {
-        secretShown = true;
+        secretOf = answer.value.application.client_id;
         view.showResult(answer.value);
         view.resetForm();
       } else {

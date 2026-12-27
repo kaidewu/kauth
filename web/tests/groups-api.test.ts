@@ -30,6 +30,18 @@ const cases: Case[] = [
     204,
     undefined,
   ],
+  ["rename", (api) => api.rename("a/b", { name: "team" }), "PATCH", `${root}/a%2Fb`, 200, {
+    name: "team",
+  }],
+  ["remove", (api) => api.remove("a/b"), "DELETE", `${root}/a%2Fb`, 204, undefined],
+  [
+    "applications",
+    (api) => api.applications("a/b"),
+    "GET",
+    `${root}/a%2Fb/applications`,
+    200,
+    undefined,
+  ],
 ];
 
 describe("groups api", () => {
@@ -42,6 +54,12 @@ describe("groups api", () => {
     expect(url).toBe(path);
     expect(init).toMatchObject({ method, credentials: "same-origin", cache: "no-store" });
     expect(init?.body).toBe(sent && JSON.stringify(sent));
+  });
+
+  it("maps a group in use", async () => {
+    const reply = Response.json({ error: "group_in_use" }, { status: 409 });
+    const { api } = apiReturning(reply);
+    expect(await api.remove("g1")).toEqual({ ok: false, error: "group_in_use" });
   });
 
   it("maps a taken name", async () => {

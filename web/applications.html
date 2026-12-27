@@ -60,17 +60,47 @@
                 <p>Shown once. Store it in the application's backend now, never in browser code.</p>
               </section>
               <section id="group-panel" class="record" aria-labelledby="allowed-title" hidden>
-                <h2 id="allowed-title" class="big" tabindex="-1">
-                  <span class="quiet">Allowed groups of</span> <span id="allowed-application"></span>
-                </h2>
+                <div class="title">
+                  <h2 id="allowed-title" class="big" tabindex="-1">
+                    <span class="quiet">Allowed groups of</span> <span id="allowed-application"></span>
+                  </h2>
+                  <div class="pair">
+                    <button id="edit-open" type="button" aria-labelledby="edit-open allowed-application">
+                      Edit
+                    </button>
+                    <button
+                      id="delete-open"
+                      class="danger"
+                      type="button"
+                      aria-labelledby="delete-open allowed-application"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
                 <dl>
                   <dt>Issuer</dt>
                   <dd id="issuer"></dd>
                   <dt>Client ID</dt>
                   <dd id="client-id"></dd>
+                  <dt id="secret-term">Client secret</dt>
+                  <dd class="kept">
+                    <span>Kept only as a hash.</span>
+                    <button
+                      id="renew-open"
+                      type="button"
+                      aria-labelledby="renew-open secret-term allowed-application"
+                    >
+                      Renew
+                    </button>
+                  </dd>
                   <dt>Callback addresses</dt>
                   <dd>
                     <ul id="callbacks"></ul>
+                  </dd>
+                  <dt>Sign-out addresses</dt>
+                  <dd>
+                    <ul id="sign-out-addresses"></ul>
                   </dd>
                 </dl>
                 <section class="sub" aria-labelledby="access-title">
@@ -137,6 +167,22 @@
                   required
                 ></textarea>
               </div>
+              <div class="field">
+                <label for="new-sign-out-addresses">Sign-out addresses (optional)</label>
+                <p id="sign-out-rules">
+                  One per line: where the application receives people after signing out. HTTPS, exactly
+                  as it sends them. The bare address of a site is valid.
+                </p>
+                <textarea
+                  id="new-sign-out-addresses"
+                  name="sign_out_addresses"
+                  rows="2"
+                  aria-describedby="sign-out-rules"
+                  autocomplete="off"
+                  autocapitalize="none"
+                  spellcheck="false"
+                ></textarea>
+              </div>
               <div class="pair">
                 <button id="create-cancel" type="button">Cancel</button>
                 <button class="primary" type="submit">Register application</button>
@@ -145,6 +191,104 @@
           </dialog>
         </fieldset>
       </div>
+      <dialog id="edit-dialog" aria-labelledby="edit-title">
+        <h2 id="edit-title">Edit <span id="edit-name"></span></h2>
+        <p class="muted">The client ID stays the same.</p>
+        <form id="edit-application" method="post">
+          <div class="field">
+            <label for="edit-new-name">New name</label>
+            <p id="edit-name-rules">
+              3 to 64 characters: letters, digits, dot, underscore or hyphen, starting with a letter
+              or digit. Saved in lowercase.
+            </p>
+            <input
+              id="edit-new-name"
+              name="name"
+              aria-describedby="edit-name-rules"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              autofocus
+              required
+            />
+          </div>
+          <div class="field">
+            <label for="edit-callbacks">New callbacks</label>
+            <p id="edit-callback-rules">
+              One per line: the complete HTTPS address with its path, exactly as the application sends
+              it.
+            </p>
+            <p id="edit-callback-note">
+              Removing one stops new sign-ins through it. One in progress can still finish for up to
+              60 seconds.
+            </p>
+            <textarea
+              id="edit-callbacks"
+              name="callbacks"
+              rows="3"
+              aria-describedby="edit-callback-rules edit-callback-note"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              required
+            ></textarea>
+          </div>
+          <div class="field">
+            <label for="edit-sign-out-addresses">New addresses after sign-out</label>
+            <p id="edit-sign-out-rules">
+              One per line: where the application receives people after signing out. HTTPS, exactly as
+              it sends them. The bare address of a site is valid.
+            </p>
+            <textarea
+              id="edit-sign-out-addresses"
+              name="sign_out_addresses"
+              rows="2"
+              aria-describedby="edit-sign-out-rules"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+            ></textarea>
+          </div>
+          <div class="pair">
+            <button id="edit-cancel" type="button">Cancel</button>
+            <button class="primary" type="submit">Save</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="renew-dialog" aria-labelledby="renew-title" aria-describedby="renew-note">
+        <h2 id="renew-title">Renew the client secret of <span id="renew-name"></span>?</h2>
+        <p id="renew-note">
+          The current secret stops working at once. The application fails until it has the new one,
+          which is shown once.
+        </p>
+        <form id="renew-form" method="post">
+          <div class="pair">
+            <button id="renew-cancel" type="button" autofocus>Cancel</button>
+            <button class="primary" type="submit">Renew secret</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-note">
+        <h2 id="delete-title">Delete <span id="delete-name"></span>?</h2>
+        <p id="delete-note"></p>
+        <form id="delete-form" method="post">
+          <div class="field">
+            <label for="delete-typed">Type <strong id="delete-expected"></strong> to confirm</label>
+            <input
+              id="delete-typed"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              autofocus
+              required
+            />
+          </div>
+          <div class="pair">
+            <button id="delete-cancel" type="button">Cancel</button>
+            <button id="delete-submit" class="danger" type="submit" disabled>Delete application</button>
+          </div>
+        </form>
+      </dialog>
     </main>
   </body>
 </html>

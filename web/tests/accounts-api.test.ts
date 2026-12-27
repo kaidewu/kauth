@@ -38,6 +38,18 @@ describe("accounts api", () => {
     expect(init?.body).toBe(body && JSON.stringify(body));
   });
 
+  it.each([
+    ["reactivate", "POST", "reactivate", account],
+    ["groups", "GET", "groups", { groups: [] }],
+  ] as const)("calls %s of one account", async (name, method, segment, reply) => {
+    const { fetcher, api } = apiReturning(Response.json(reply));
+    expect(await api[name]("a/b")).toEqual({ ok: true, value: reply });
+    const [url, init] = fetcher.mock.calls[0];
+    expect(url).toBe(`/api/v1/accounts/a%2Fb/${segment}`);
+    expect(init).toMatchObject({ method, credentials: "same-origin", cache: "no-store" });
+    expect(init?.body).toBeUndefined();
+  });
+
   it("renames with PATCH", async () => {
     const { fetcher, api } = apiReturning(Response.json(account));
     expect(await api.rename(account.id, { username: "test-renamed" })).toEqual({

@@ -124,7 +124,8 @@ fieldset {
     [data-state$="unknown"],
     [data-state="unchecked"],
     [data-state="unavailable"],
-    [data-state="rejected"]
+    [data-state="rejected"],
+    [data-state="group_in_use"]
   ) {
   color: var(--alarm);
 }
@@ -171,7 +172,7 @@ button.primary {
   color: var(--on-accent);
 }
 
-button.primary:hover:enabled {
+button.primary:is(:hover, :active):enabled {
   background: color-mix(in oklab, var(--accent) 88%, var(--ink));
 }
 
@@ -228,7 +229,7 @@ textarea {
 
 :is(input, select, textarea):focus-visible {
   border-block-end-color: var(--accent);
-  outline: none;
+  outline: 2px solid transparent;
   box-shadow: 0 2px 0 var(--accent);
 }
 
@@ -249,6 +250,11 @@ option {
 textarea {
   min-block-size: 6rem;
   resize: vertical;
+}
+
+/* Application and group names have no spaces to wrap at. */
+:is(#in-use, #reach, #reactivate-found) {
+  overflow-wrap: anywhere;
 }
 
 .field {

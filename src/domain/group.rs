@@ -38,6 +38,8 @@ pub struct Group {
 pub enum GroupRejection {
     NameTaken,
     UnknownGroup,
+    /// An application allows the group, so it cannot be deleted.
+    InUse,
     Account(AccountRejection),
 }
 
@@ -46,6 +48,7 @@ impl GroupRejection {
         match self {
             Self::NameTaken => "group_name_taken",
             Self::UnknownGroup => "unknown_group",
+            Self::InUse => "group_in_use",
             Self::Account(rejection) => rejection.as_str(),
         }
     }

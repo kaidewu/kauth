@@ -23,6 +23,8 @@ const REISSUE: &str = "/api/v1/accounts/{account_id}/activation-code";
 const ACCOUNT: &str = "/api/v1/accounts/{account_id}";
 const DISABLE: &str = "/api/v1/accounts/{account_id}/disable";
 const RECOVER: &str = "/api/v1/accounts/{account_id}/recover";
+const REACTIVATE: &str = "/api/v1/accounts/{account_id}/reactivate";
+const GROUPS: &str = "/api/v1/accounts/{account_id}/groups";
 const ADMINISTRATOR: &str = "/api/v1/accounts/{account_id}/administrator";
 const EMAIL: &str = "/api/v1/accounts/{account_id}/email";
 const SESSIONS: &str = "/api/v1/accounts/{account_id}/sessions";
@@ -61,6 +63,16 @@ impl Call {
     fn recover(cookie: &str, id: Uuid) -> Self {
         let uri = RECOVER.replace("{account_id}", &id.to_string());
         Self::new(Method::POST, RECOVER, uri, cookie)
+    }
+
+    fn reactivate(cookie: &str, id: Uuid) -> Self {
+        let uri = REACTIVATE.replace("{account_id}", &id.to_string());
+        Self::new(Method::POST, REACTIVATE, uri, cookie)
+    }
+
+    fn groups(cookie: &str, id: Uuid) -> Self {
+        let uri = GROUPS.replace("{account_id}", &id.to_string());
+        Self::new(Method::GET, GROUPS, uri, cookie)
     }
 
     /// `PUT` gives the role and `DELETE` removes it.
@@ -499,6 +511,54 @@ fn recovery_denials(
     ]
 }
 
+/// The same for reactivation and the groups of an account, which needs no origin.
+fn reactivation_denials(
+    admin: &str,
+    member: &str,
+    target: Uuid,
+) -> Vec<(&'static str, Call, u16, &'static str)> {
+    let reactivate = || Call::reactivate(admin, target);
+    let groups = || Call::groups(admin, target);
+    let query = |call: Call| {
+        let uri = format!("{}?canary=1", call.uri);
+        call.uri(&uri)
+    };
+    let foreign = Some("https://sub.auth.kauth.test");
+    let bad_id = reactivate().uri("/api/v1/accounts/canary/reactivate");
+    let bad_groups = groups().uri("/api/v1/accounts/canary/groups");
+    let by_member = Call::reactivate(member, target);
+    let groups_by_member = Call::groups(member, target);
+    let invalid = "invalid_request";
+    let anonymous = "unauthenticated";
+    vec![
+        ("reactivate query", query(reactivate()), 400, invalid),
+        ("reactivate bad id", bad_id, 400, invalid),
+        (
+            "reactivate anonymous",
+            reactivate().anonymous(),
+            401,
+            anonymous,
+        ),
+        ("reactivate by member", by_member, 403, "forbidden"),
+        (
+            "reactivate no origin",
+            reactivate().origin(None),
+            403,
+            "forbidden",
+        ),
+        (
+            "reactivate foreign",
+            reactivate().origin(foreign),
+            403,
+            "forbidden",
+        ),
+        ("groups query", query(groups()), 400, invalid),
+        ("groups bad id", bad_groups, 400, invalid),
+        ("groups anonymous", groups().anonymous(), 401, anonymous),
+        ("groups by member", groups_by_member, 403, "forbidden"),
+    ]
+}
+
 /// The same for giving and removing the administrator role.
 fn role_denials(
     admin: &str,
@@ -689,6 +749,23 @@ async fn every_documented_response_is_exercised_and_matches() {
     let call = Call::list(&admin);
     conforms(&router, &mut seen, "list disabled", call, ok, None).await;
 
+    let call = Call::groups(&admin, retired);
+    let listed = conforms(&router, &mut seen, "groups", call, ok, None).await;
+    assert_eq!(listed, json!({ "groups": [] }));
+    let call = Call::reactivate(&admin, retired).body("canary");
+    let returned = conforms(&router, &mut seen, "reactivate", call, ok, None).await;
+    assert_eq!(returned["status"], "pending");
+    for call in [
+        Call::reactivate(&admin, Uuid::nil()),
+        Call::groups(&admin, Uuid::nil()),
+    ] {
+        let missing = StatusCode::NOT_FOUND;
+        let error = Some("not_found");
+        conforms(&router, &mut seen, "no account", call, missing, error).await;
+    }
+    let call = Call::disable(&admin, retired);
+    conforms(&router, &mut seen, "disable again", call, ok, None).await;
+
     let missing = StatusCode::NOT_FOUND;
     for (name, call, status, error) in [
         (
@@ -817,6 +894,7 @@ async fn every_documented_response_is_exercised_and_matches() {
     refused.extend(recovery_denials(&admin, &member, pending));
     refused.extend(role_denials(&admin, &member, pending));
     refused.extend(email_denials(&admin, &member, pending));
+    refused.extend(reactivation_denials(&admin, &member, pending));
     for (name, call, status, error) in refused {
         let status = StatusCode::from_u16(status).expect("status");
         conforms(&router, &mut seen, name, call, status, Some(error)).await;
@@ -836,6 +914,8 @@ async fn every_documented_response_is_exercised_and_matches() {
         Call::remove_email(&admin, pending),
         Call::sessions(&admin, pending),
         Call::revoke(&admin, pending, own),
+        Call::reactivate(&admin, pending),
+        Call::groups(&admin, pending),
     ] {
         let status = StatusCode::SERVICE_UNAVAILABLE;
         conforms(&down, &mut seen, "down", call, status, Some("unavailable")).await;
@@ -848,6 +928,60 @@ async fn every_documented_response_is_exercised_and_matches() {
     assert_eq!(served.headers()[header::CONTENT_TYPE], JSON);
     assert_eq!(served.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(text(served).await, DOCUMENT);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_reactivated_account_enrolls_only_with_a_new_code() {
+    captured_log();
+    let mut fixture = Fixture::new().await;
+    let admin = fixture.admin.clone();
+    let (id, old) = fixture.create("test-returning").await;
+    sqlx::query(
+        "UPDATE accounts SET is_administrator = true, email = 'log-returning@example.com' \
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&mut fixture.raw)
+    .await
+    .expect("role and email");
+    let disabled = fixture.call(&Call::disable(&admin, id)).await;
+    assert_eq!(disabled.0, StatusCode::OK);
+    let (status, body) = fixture.call(&Call::reactivate(&admin, id)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "pending");
+    assert_eq!(body["is_administrator"], true);
+
+    let refused = fixture.options("test-returning", &old).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let new = fixture.reissue(id).await;
+    let ceremony = fixture.begin("test-returning", &new).await;
+    let finished = fixture.finish(&ceremony, "synthetic-returning").await;
+    assert!(finished.is_success(), "{finished}");
+    assert_eq!(fixture.status_of(id).await, "active");
+
+    let log = captured_log().lock().expect("log lock").clone();
+    let log = String::from_utf8(log).expect("utf-8");
+    let line = log
+        .lines()
+        .find(|line| line.contains("account_reactivated") && line.contains(&id.to_string()))
+        .expect("log line");
+    assert!(line.contains(r#""status":"Pending""#), "{line}");
+    assert!(line.contains(r#""administrator":true"#), "{line}");
+    let secrets = [
+        "test-returning",
+        "log-returning",
+        old.as_str(),
+        new.as_str(),
+    ];
+    assert!(!line.contains("test-returning") && !line.contains("log-returning"));
+    for secret in ["log-returning", old.as_str(), new.as_str()] {
+        assert!(!log.contains(secret), "the log holds a secret");
+    }
+    let (router, raw) = (&fixture.router, &mut fixture.raw);
+    // The audit API resolves current usernames, so only the other three must be absent.
+    assert_not_in_audit_api(router, raw, "account_reactivate", &secrets[1..]).await;
     fixture.drop_database().await;
 }
 
@@ -944,6 +1078,8 @@ async fn only_administrators_manage_accounts() {
             Call::email(cookie, target, "test-other@example.com"),
             Call::email(cookie, target, "a@b"),
             Call::remove_email(cookie, target),
+            Call::reactivate(cookie, target),
+            Call::groups(cookie, target),
             Call::list(cookie),
             Call::create(cookie, "test-other"),
             Call::reissue(cookie, pending),
@@ -970,6 +1106,7 @@ async fn only_administrators_manage_accounts() {
             Call::role(Method::DELETE, &admin, target),
             Call::email(&admin, target, "test-other@example.com"),
             Call::remove_email(&admin, target),
+            Call::reactivate(&admin, target),
         ] {
             let status = fixture.call(&call.origin(origin)).await.0;
             assert_eq!(status, StatusCode::FORBIDDEN);

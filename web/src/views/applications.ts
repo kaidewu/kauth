@@ -1,6 +1,7 @@
 import type { ApplicationState, GroupPanel } from "../applications-flow";
 import type { ApplicationRegistrationResponse, ApplicationResponse } from "../types/application";
 import type { GroupResponse } from "../types/group";
+import { createDeleteDialog } from "./delete-dialog";
 import { markCurrent } from "./list";
 
 export const APPLICATION_MESSAGES: Record<ApplicationState["name"], string> = {
@@ -10,10 +11,14 @@ export const APPLICATION_MESSAGES: Record<ApplicationState["name"], string> = {
   working: "Working.",
   registered: "Application registered. The client secret is below.",
   application_name_taken: "That application name is already taken.",
-  invalid_request: "That request was not accepted. Check the name and callback rules.",
+  invalid_request: "That request was not accepted. Check the name and address rules.",
   unavailable: "The service is unavailable. Try again in a moment.",
   outcome_unknown:
-    "The outcome is unknown. If the application is in the list, its secret is lost: register it again under another name.",
+    "The outcome is unknown. If the application is in the list, its secret is lost: open it and renew the client secret.",
+  edited: "Application saved.",
+  secret_renewed: "Client secret renewed. The new one is below.",
+  secret_unknown:
+    "The outcome is unknown. The old client secret may no longer work. Renew it again.",
   groups_failed: "The allowed groups could not be read. Try again.",
   group_allowed: "Group allowed.",
   group_removed: "Group removed.",
@@ -23,7 +28,13 @@ export const APPLICATION_MESSAGES: Record<ApplicationState["name"], string> = {
   change_unknown: "The outcome is unknown. Check the list before trying again.",
   signed_out:
     "You are no longer signed in as an administrator. Store the client secret, then reload the page.",
+  deleted: "Application deleted.",
 };
+
+export const DELETE_NOTE =
+  "Its allowed groups, codes and refresh tokens are deleted with it; the groups themselves stay. " +
+  "The application's own session stays open until the application ends it, and tokens already " +
+  "issued work for up to 5 minutes. This cannot be undone.";
 
 const STALE_NOTE =
   "The list may be out of date. Store any secret shown here before reloading the page.";
@@ -43,6 +54,7 @@ export function createApplicationsView(root: Document, issuer: string) {
   const form = element<HTMLFormElement>("register-application");
   const newName = element<HTMLInputElement>("new-application");
   const newCallbacks = element<HTMLTextAreaElement>("new-callbacks");
+  const newSignOuts = element<HTMLTextAreaElement>("new-sign-out-addresses");
   const panel = element("group-panel");
   const title = element("allowed-title");
   const applicationName = element("allowed-application");
@@ -52,6 +64,14 @@ export function createApplicationsView(root: Document, issuer: string) {
   const newAllowed = element<HTMLSelectElement>("new-allowed");
   const noCandidates = element("no-candidates");
   const createDialog = element<HTMLDialogElement>("create-dialog");
+  const editDialog = element<HTMLDialogElement>("edit-dialog");
+  const editForm = element<HTMLFormElement>("edit-application");
+  const editedName = element<HTMLInputElement>("edit-new-name");
+  const editedCallbacks = element<HTMLTextAreaElement>("edit-callbacks");
+  const editedSignOuts = element<HTMLTextAreaElement>("edit-sign-out-addresses");
+  const renewDialog = element<HTMLDialogElement>("renew-dialog");
+  const deleteDialog = createDeleteDialog(root);
+  let current: ApplicationResponse | undefined;
   let listed: ApplicationResponse[] = [];
   let openedId = "";
   let open: (application: ApplicationResponse) => void = () => {};
@@ -59,6 +79,17 @@ export function createApplicationsView(root: Document, issuer: string) {
 
   element("add").addEventListener("click", () => createDialog.showModal());
   element("create-cancel").addEventListener("click", () => createDialog.close());
+  element("edit-open").addEventListener("click", () => editDialog.showModal());
+  element("edit-cancel").addEventListener("click", () => {
+    editForm.reset();
+    editDialog.close();
+  });
+  editDialog.addEventListener("cancel", () => editForm.reset());
+  element("renew-open").addEventListener("click", () => renewDialog.showModal());
+  element("renew-cancel").addEventListener("click", () => renewDialog.close());
+  element("delete-open").addEventListener("click", () => {
+    if (current) deleteDialog.open({ name: current.name, note: DELETE_NOTE });
+  });
 
   function text<K extends keyof HTMLElementTagNameMap>(tag: K, content: string) {
     const node = root.createElement(tag);
@@ -99,13 +130,34 @@ export function createApplicationsView(root: Document, issuer: string) {
   }
 
   return {
-    onRegister(handler: (name: string, callbacks: string) => void) {
+    onRegister(handler: (name: string, callbacks: string, signOutAddresses: string) => void) {
       form.addEventListener("submit", (event) => {
         event.preventDefault();
         // The message is behind an open dialog, where it could not take the focus.
         createDialog.close();
-        handler(newName.value, newCallbacks.value);
+        handler(newName.value, newCallbacks.value, newSignOuts.value);
       });
+    },
+    onEdit(handler: (name: string, callbacks: string, signOutAddresses: string) => void) {
+      editForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        // No reset: after a refusal the dialog opens again with what was typed.
+        editDialog.close();
+        handler(editedName.value, editedCallbacks.value, editedSignOuts.value);
+      });
+    },
+    onRenew(handler: () => void) {
+      element("renew-form").addEventListener("submit", (event) => {
+        event.preventDefault();
+        renewDialog.close();
+        handler();
+      });
+    },
+    onDelete(handler: () => void) {
+      deleteDialog.onConfirm(handler);
+    },
+    renameResult(name: string) {
+      element("registered-name").textContent = name;
     },
     onOpen(handler: (application: ApplicationResponse) => void) {
       open = handler;
@@ -123,10 +175,27 @@ export function createApplicationsView(root: Document, issuer: string) {
     showGroups(shown?: GroupPanel) {
       panel.hidden = shown === undefined;
       const { client_id = "", name = "", callbacks = [] } = shown?.application ?? {};
+      const signOuts = shown?.application.sign_out_addresses ?? [];
       applicationName.textContent = name;
+      element("edit-name").textContent = name;
+      element("renew-name").textContent = name;
+      editedName.defaultValue = name;
+      editedCallbacks.defaultValue = callbacks.join("\n");
+      editedSignOuts.defaultValue = signOuts.join("\n");
+      editForm.reset();
+      current = shown?.application;
+      if (!shown) {
+        editDialog.close();
+        renewDialog.close();
+        deleteDialog.close();
+      }
       element("issuer").textContent = shown ? issuer : "";
       element("client-id").textContent = client_id;
       element("callbacks").replaceChildren(...callbacks.map((callback) => text("li", callback)));
+      const addresses = shown && signOuts.length === 0 ? ["None."] : signOuts;
+      element("sign-out-addresses").replaceChildren(
+        ...addresses.map((address) => text("li", address)),
+      );
       openedId = shown ? `allowed-groups-${client_id}` : "";
       markCurrent(list, openedId);
       noAllowed.hidden = shown?.allowed.length !== 0;

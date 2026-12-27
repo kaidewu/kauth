@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use tokio::time::MissedTickBehavior;
+
 use crate::config::{InitialAdministrator, Settings};
 use crate::domain::SecretUrl;
 use crate::storage::{
@@ -11,6 +13,7 @@ use crate::storage::{
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
 const MIGRATION_DEADLINE: Duration = Duration::from_secs(60);
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 pub struct Startup {
     database_url: SecretUrl,
@@ -120,6 +123,20 @@ where
     }
 }
 
+/// Runs `work` at once and then every 24 hours. It never returns.
+pub async fn daily<F, Fut>(mut work: F)
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = ()>,
+{
+    let mut interval = tokio::time::interval(DAY);
+    interval.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    loop {
+        interval.tick().await;
+        work().await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -149,5 +166,17 @@ mod tests {
         })
         .await;
         assert_eq!(value, 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn daily_runs_at_once_and_then_every_day() {
+        let start = tokio::time::Instant::now();
+        let mut hours = Vec::new();
+        let runs = daily(|| {
+            hours.push(start.elapsed().as_secs() / 3600);
+            async {}
+        });
+        let _ = tokio::time::timeout(DAY * 2 + DAY / 2, runs).await;
+        assert_eq!(hours, [0, 24, 48]);
     }
 }

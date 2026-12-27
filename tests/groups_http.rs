@@ -16,6 +16,8 @@ use uuid::Uuid;
 const GROUPS: &str = "/api/v1/groups";
 const MEMBERS: &str = "/api/v1/groups/{group_id}/members";
 const MEMBER: &str = "/api/v1/groups/{group_id}/members/{account_id}";
+const GROUP: &str = "/api/v1/groups/{group_id}";
+const APPLICATIONS: &str = "/api/v1/groups/{group_id}/applications";
 const PAGE: &str = "synthetic groups";
 
 /// The group requests; each builds one that would succeed.
@@ -27,6 +29,22 @@ impl Call {
     fn create_group(cookie: &str, name: &str) -> Self {
         let call = Self::new(Method::POST, GROUPS, GROUPS.to_owned(), cookie);
         call.body(&json!({ "name": name }).to_string())
+    }
+
+    fn rename_group(cookie: &str, group: Uuid, name: &str) -> Self {
+        let uri = GROUP.replace("{group_id}", &group.to_string());
+        let call = Self::new(Method::PATCH, GROUP, uri, cookie);
+        call.body(&json!({ "name": name }).to_string())
+    }
+
+    fn delete_group(cookie: &str, group: Uuid) -> Self {
+        let uri = GROUP.replace("{group_id}", &group.to_string());
+        Self::new(Method::DELETE, GROUP, uri, cookie)
+    }
+
+    fn applications(cookie: &str, group: Uuid) -> Self {
+        let uri = APPLICATIONS.replace("{group_id}", &group.to_string());
+        Self::new(Method::GET, APPLICATIONS, uri, cookie)
     }
 
     fn members(cookie: &str, group: Uuid) -> Self {
@@ -191,6 +209,56 @@ async fn every_documented_group_response_is_exercised_and_matches() {
         conforms(&router, &mut seen, name, call, missing, Some("not_found")).await;
     }
 
+    // Same name in another case: succeeds and is not audited. Then a real rename.
+    for (name, to, expected) in [
+        ("rename to same", "TEST-GROUP", "test-group"),
+        ("rename", " Test-Renamed ", "test-renamed"),
+    ] {
+        let call = Call::rename_group(&admin, group, to);
+        let renamed = conforms(&router, &mut seen, name, call, ok, None).await;
+        assert_eq!(renamed, json!({ "id": group, "name": expected }));
+    }
+    let second = fixture.group("test-second").await;
+    let call = Call::rename_group(&admin, group, "test-second");
+    let status = StatusCode::CONFLICT;
+    conforms(&router, &mut seen, "rename taken", call, status, taken).await;
+
+    let call = Call::applications(&admin, group);
+    let none = conforms(&router, &mut seen, "no applications", call, ok, None).await;
+    assert_eq!(none["applications"], json!([]));
+    // Raw, so that the exact list of audit reasons below holds only group operations.
+    sqlx::query(
+        "WITH a AS (INSERT INTO applications (name, callbacks, secret_hash) VALUES \
+         ('test-wiki', '{https://test.invalid/callback}', decode(repeat('00', 32), 'hex')) \
+         RETURNING id) \
+         INSERT INTO application_groups (application_id, group_id) SELECT id, $1 FROM a",
+    )
+    .bind(group)
+    .execute(&mut fixture.raw)
+    .await
+    .expect("assignment");
+    let call = Call::applications(&admin, group);
+    let allowed = conforms(&router, &mut seen, "applications", call, ok, None).await;
+    assert_eq!(allowed["applications"][0]["name"], "test-wiki");
+    assert_eq!(allowed["applications"].as_array().expect("list").len(), 1);
+    let call = Call::delete_group(&admin, group);
+    let in_use = Some("group_in_use");
+    conforms(&router, &mut seen, "in use", call, status, in_use).await;
+
+    let call = Call::delete_group(&admin, second).body("canary");
+    conforms(&router, &mut seen, "delete", call, done, None).await;
+    for (name, call) in [
+        ("delete again", Call::delete_group(&admin, second)),
+        (
+            "rename deleted",
+            Call::rename_group(&admin, second, "test-gone"),
+        ),
+        ("applications of unknown", Call::applications(&admin, nil)),
+    ] {
+        let missing = StatusCode::NOT_FOUND;
+        conforms(&router, &mut seen, name, call, missing, Some("not_found")).await;
+    }
+
     for (name, call) in invalid(&admin, group, account) {
         let status = StatusCode::BAD_REQUEST;
         let error = Some("invalid_request");
@@ -230,7 +298,9 @@ async fn every_documented_group_response_is_exercised_and_matches() {
     }
     assert_eq!(seen, documented(GROUPS));
 
-    // Two creates (one refused), one add, one remove and four refused changes; no read is audited.
+    // Two creates (one refused), one add, one remove and four refused changes; then a rename, a
+    // create, a taken rename, a refused delete, a delete and two changes of the deleted group.
+    // No read is audited.
     let rows = group_audit_rows(&mut fixture.raw).await;
     let reasons: Vec<_> = rows.iter().map(|row| row.5.as_deref()).collect();
     assert_eq!(
@@ -244,22 +314,54 @@ async fn every_documented_group_response_is_exercised_and_matches() {
             Some("unknown_account"),
             Some("unknown_group"),
             Some("unknown_account"),
+            None,
+            None,
+            Some("group_name_taken"),
+            Some("group_in_use"),
+            None,
+            Some("unknown_group"),
+            Some("unknown_group"),
+        ]
+    );
+    let changes: Vec<_> = rows
+        .iter()
+        .map(|row| row.0.as_str())
+        .filter(|operation| ["group_rename", "group_delete"].contains(operation))
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            "group_rename",
+            "group_rename",
+            "group_delete",
+            "group_delete",
+            "group_delete",
+            "group_rename",
         ]
     );
     let dump: Vec<String> = sqlx::query_scalar("SELECT to_jsonb(a)::text FROM audit_events a")
         .fetch_all(&mut fixture.raw)
         .await
         .expect("audit");
-    for name in ["test-group", "test-admin", "test-member"] {
+    for name in [
+        "test-group",
+        "test-renamed",
+        "test-second",
+        "test-admin",
+        "test-member",
+    ] {
         assert!(dump.iter().all(|row| !row.contains(name)), "{name}");
     }
     fixture.drop_database().await;
 }
 
 /// One of each operation, all valid.
-fn calls(cookie: &str, group: Uuid, account: Uuid) -> [Call; 5] {
+fn calls(cookie: &str, group: Uuid, account: Uuid) -> [Call; 8] {
     [
         Call::groups(cookie),
+        Call::rename_group(cookie, group, "test-other"),
+        Call::delete_group(cookie, group),
+        Call::applications(cookie, group),
         Call::create_group(cookie, "test-other"),
         Call::members(cookie, group),
         Call::add(cookie, group, account),
@@ -293,6 +395,25 @@ fn invalid(admin: &str, group: Uuid, account: Uuid) -> Vec<(&'static str, Call)>
             Call::members(admin, group).uri(bad_members),
         ),
     ];
+    let rename = || Call::rename_group(admin, group, "test-other");
+    let delete = || Call::delete_group(admin, group);
+    let applications = || Call::applications(admin, group);
+    cases.extend([
+        ("rename query", query(rename())),
+        ("delete query", query(delete())),
+        ("applications query", query(applications())),
+        ("rename malformed JSON", rename().body("{")),
+        ("rename content type", rename().content_type("text/plain")),
+        ("rename missing field", rename().body("{}")),
+        ("rename extra field", rename().body(extra)),
+        ("rename bad name", Call::rename_group(admin, group, "a b")),
+        ("rename bad id", rename().uri("/api/v1/groups/canary")),
+        ("delete bad id", delete().uri("/api/v1/groups/canary")),
+        (
+            "applications bad id",
+            applications().uri("/api/v1/groups/canary/applications"),
+        ),
+    ]);
     for call in [
         Call::add(admin, group, account),
         Call::remove(admin, group, account),
@@ -335,6 +456,8 @@ async fn only_administrators_manage_groups() {
             Call::create_group(&admin, "test-other"),
             Call::add(&admin, group, account),
             Call::remove(&admin, group, fixture.admin_id),
+            Call::rename_group(&admin, group, "test-other"),
+            Call::delete_group(&admin, group),
         ] {
             refused.push((call.origin(origin), StatusCode::FORBIDDEN));
         }

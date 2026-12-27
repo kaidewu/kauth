@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { GROUP_MESSAGES, statusText } from "../src/views/groups";
+import { deleteNote, GROUP_MESSAGES, inUseText, statusText } from "../src/views/groups";
 
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
@@ -11,6 +11,7 @@ const sources = [
   "../src/groups-flow.ts",
   "../src/views/groups.ts",
   "../src/api/groups.ts",
+  "../src/views/delete-dialog.ts",
   "../src/session-menu.ts",
 ].map(read);
 
@@ -33,6 +34,48 @@ describe("groups page", () => {
   it("labels its controls", () => {
     expect(html).toContain('<label for="new-member">');
     expect(html).toContain('<label for="new-group">');
+  });
+
+  it("names the record's buttons with the group and marks Delete as dangerous", () => {
+    expect(html).toMatch(/<button id="rename-open"[^>]*aria-labelledby="rename-open members-group"/);
+    expect(html).toMatch(
+      /id="delete-open"\s+class="danger"\s+type="button"\s+aria-labelledby="delete-open members-group"/,
+    );
+  });
+
+  it("keeps the rename and delete dialogs static and outside the fieldset", () => {
+    for (const id of ["rename-dialog", "delete-dialog"]) {
+      expect(html.indexOf(`id="${id}"`)).toBeGreaterThan(html.indexOf("</fieldset>"));
+    }
+    expect(html).toContain('<label for="new-name">');
+    expect(html).toContain('aria-describedby="name-rules rename-note"');
+    expect(html).toContain('<label for="delete-typed">Type <strong id="delete-expected">');
+    expect(html).toContain('aria-labelledby="delete-title" aria-describedby="delete-note"');
+    expect(html).toContain('<button id="delete-cancel" type="button">');
+    expect(html).toContain(
+      '<button id="delete-submit" class="danger" type="submit" disabled>Delete group</button>',
+    );
+    expect(html).not.toMatch(/id="delete-typed"[^>]*placeholder/);
+  });
+
+  it("says how many members a delete affects", () => {
+    expect(deleteNote(0)).toBe("It has no members. This cannot be undone.");
+    expect(deleteNote(1)).toBe("It has 1 member. Their account stays. This cannot be undone.");
+    expect(deleteNote(3)).toBe("It has 3 members. Their accounts stay. This cannot be undone.");
+  });
+
+  it("says why a group cannot be deleted", () => {
+    const named = (...names: string[]) =>
+      names.map((name) => ({ client_id: name, name, callbacks: [], sign_out_addresses: [] }));
+    expect(inUseText([])).toBe("");
+    expect(inUseText(named("grafana"))).toBe(
+      "Allowed by grafana. Remove the group from it to delete it.",
+    );
+    expect(inUseText(named("grafana", "wiki"))).toBe(
+      "Allowed by grafana and wiki. Remove the group from them to delete it.",
+    );
+    expect(inUseText(named("grafana", "wiki", "docs"))).toContain("grafana, wiki, and docs");
+    expect(inUseText(undefined)).toContain("could not be read");
   });
 
   it("links to the console's pages and has nothing inline or absolute", () => {

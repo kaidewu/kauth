@@ -2,6 +2,7 @@ import type { AccountsApi } from "./api/accounts";
 import type { GroupsApi } from "./api/groups";
 import type { AccountResponse } from "./types/account";
 import type { ApiFailure, ApiResult } from "./types/api";
+import type { ApplicationResponse } from "./types/application";
 import type { GroupResponse } from "./types/group";
 
 export type GroupNotice =
@@ -17,6 +18,9 @@ export type GroupNotice =
   | "member_removed"
   | "member_added_unread"
   | "member_removed_unread"
+  | "renamed"
+  | "deleted"
+  | "group_in_use"
   | "not_found"
   | "unavailable"
   | "outcome_unknown";
@@ -32,6 +36,8 @@ export interface MemberPanel {
   members: AccountResponse[];
   /** Every account that is not a member. */
   candidates: AccountResponse[];
+  /** Undefined when they could not be read. */
+  applications?: ApplicationResponse[];
 }
 
 export interface GroupsDependencies {
@@ -93,21 +99,30 @@ export function createGroupsFlow({ api, accounts, navigate, view }: GroupsDepend
 
   async function drawMembers(group: GroupResponse, turn: number): Promise<Drawn> {
     const glance = look;
-    const [members, listed] = await Promise.all([api.members(group.id), accounts.list()]);
+    const [members, listed, used] = await Promise.all([
+      api.members(group.id),
+      accounts.list(),
+      api.applications(group.id),
+    ]);
     if (turn !== visit || glance !== look) return "left";
-    if (members.ok && listed.ok) {
-      const ids = new Set(members.value.members.map((account) => account.id));
-      const candidates = listed.value.accounts.filter((account) => !ids.has(account.id));
-      opened = group;
-      view.showMembers({ group, members: members.value.members, candidates });
-      return "shown";
-    }
-    const errors = [members, listed].flatMap((read) => (read.ok ? [] : [read.error]));
+    const errors = [members, listed, used].flatMap((read) => (read.ok ? [] : [read.error]));
     if (errors.some(refused)) {
       leave();
       return "left";
     }
-    return errors.find((error) => error === "not_found") ?? errors[0];
+    if (errors.includes("not_found")) return "not_found";
+    if (!members.ok) return members.error;
+    if (!listed.ok) return listed.error;
+    const ids = new Set(members.value.members.map((account) => account.id));
+    const candidates = listed.value.accounts.filter((account) => !ids.has(account.id));
+    opened = group;
+    view.showMembers({
+      group,
+      members: members.value.members,
+      candidates,
+      applications: used.ok ? used.value.applications : undefined,
+    });
+    return "shown";
   }
 
   /** The group or the user is gone: the panel closes and the groups are read again. */
@@ -159,8 +174,68 @@ export function createGroupsFlow({ api, accounts, navigate, view }: GroupsDepend
     finish(drawn === "shown" ? done : `${done}_unread`);
   }
 
+  /** Handles the failures that renaming and deleting share. */
+  async function changeFailed(error: ApiFailure, turn: number): Promise<void> {
+    if (refused(error)) return leave();
+    if (error === "not_found") return gone(turn);
+    if (error === "group_name_taken" || error === "invalid_request" || error === "unavailable") {
+      return finish(error);
+    }
+    closePanel();
+    const drawn = await drawGroups(turn);
+    if (drawn !== "left") finish("outcome_unknown", drawn !== "shown");
+  }
+
+  /** An old panel would still offer Delete, so one that cannot be read again closes. */
+  async function redraw(
+    group: GroupResponse,
+    done: "renamed" | "group_in_use",
+    turn: number,
+  ): Promise<void> {
+    const drawn = await drawMembers(group, turn);
+    if (drawn === "left") return;
+    if (drawn === "not_found") return gone(turn);
+    if (drawn !== "shown") closePanel();
+    finish(done, drawn !== "shown");
+  }
+
+  async function rename(name: string): Promise<void> {
+    const group = opened;
+    if (!group) return;
+    const turn = start();
+    if (turn === undefined) return;
+    const answer = await api.rename(group.id, { name });
+    if (turn !== visit) return;
+    if (!answer.ok) return changeFailed(answer.error, turn);
+    const listed = await drawGroups(turn);
+    if (listed === "left") return;
+    if (listed !== "shown") {
+      closePanel();
+      return finish("renamed", true);
+    }
+    await redraw(answer.value, "renamed", turn);
+  }
+
+  async function remove(): Promise<void> {
+    const group = opened;
+    if (!group) return;
+    const turn = start();
+    if (turn === undefined) return;
+    const answer = await api.remove(group.id);
+    if (turn !== visit) return;
+    if (!answer.ok) {
+      if (answer.error === "group_in_use") return redraw(group, "group_in_use", turn);
+      return changeFailed(answer.error, turn);
+    }
+    closePanel();
+    const drawn = await drawGroups(turn);
+    if (drawn !== "left") finish("deleted", drawn !== "shown");
+  }
+
   return {
     load,
+    rename,
+    remove,
     /** Answers the group only when it was created. */
     async create(name: string): Promise<GroupResponse | undefined> {
       const turn = start();

@@ -96,7 +96,7 @@ impl Fixture {
             Callbacks::parse(&["https://app-one.kauth.test/cb"]).expect("synthetic callbacks");
         let registered = self
             .store
-            .register_application(actor, &name, &callbacks, &[7; 32])
+            .register_application(actor, &name, &callbacks, &Default::default(), &[7; 32])
             .await;
         let application = registered.expect("register").expect("accepted").id;
         for group in groups {
@@ -420,9 +420,14 @@ async fn changes_and_decisions_write_exact_audit_rows() {
             ));
         }
     }
-    for (account, application) in [(unknown, wiki), (MEMBER, unknown)] {
-        let decision = decide(&mut fixture.raw, account, application).await;
-        assert_eq!(decision, Err(DependencyError::Other));
+    let decision = decide(&mut fixture.raw, unknown, wiki).await;
+    assert_eq!(decision, Err(DependencyError::Other));
+    // The application is looked at before the status of the account, and leaves no event.
+    let disabled = fixture.store.disable_account(ADMIN, OTHER).await;
+    assert!(disabled.expect("disable").is_ok());
+    for account in [MEMBER, OTHER] {
+        let decision = decide(&mut fixture.raw, account, unknown).await;
+        assert_eq!(decision, Ok(Err(AccessDenial::UnknownApplication)));
     }
     assert_eq!(access_audit_rows(&mut fixture.raw).await, expected);
     fixture.drop_database().await;
@@ -578,7 +583,7 @@ async fn assignments_migration_keeps_existing_audit_rows() {
     .await;
     let bogus = sqlx::raw_sql(
         "INSERT INTO audit_events (operation, outcome, actor_kind) \
-         VALUES ('application_delete', 'success', 'operator')",
+         VALUES ('application_purge', 'success', 'operator')",
     );
     assert!(bogus.execute(&mut raw).await.is_err());
     drop((store, raw));

@@ -371,6 +371,20 @@ dd + dt {
   padding-block-start: 0.75rem;
 }
 
+/* Wrapped addresses would otherwise read as one. */
+:is(#callbacks, #sign-out-addresses) li + li {
+  margin-block-start: 0.5rem;
+}
+
+.record dd.kept {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  font: inherit;
+}
+
 .inline {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

@@ -28,6 +28,7 @@ fn web_dir() -> PathBuf {
         std::fs::write(dir.join("applications.html"), "synthetic applications").unwrap();
         std::fs::write(dir.join("audit.html"), "synthetic audit").unwrap();
         std::fs::write(dir.join("denied.html"), "synthetic denial").unwrap();
+        std::fs::write(dir.join("sign-out.html"), "end-session-request").unwrap();
         std::fs::write(
             dir.join("invalid-request.html"),
             "synthetic invalid request",
@@ -235,6 +236,9 @@ async fn security_headers_on_every_response() {
         (Method::GET, "/oidc/jwks"),
         (Method::GET, "/oidc/authorize"),
         (Method::POST, "/oidc/token"),
+        (Method::GET, "/oidc/logout"),
+        (Method::POST, "/oidc/logout"),
+        (Method::POST, "/api/v1/sign-out"),
     ] {
         let response = call(&public(), method, path).await;
         assert_eq!(
@@ -471,12 +475,36 @@ async fn mutations_without_the_exact_origin_are_forbidden() {
             "/api/v1/accounts/00000000-0000-0000-0000-000000000002/recover",
         ),
         (
+            Method::POST,
+            "/api/v1/accounts/00000000-0000-0000-0000-000000000002/reactivate",
+        ),
+        (
             Method::DELETE,
             "/api/v1/accounts/00000000-0000-0000-0000-000000000002/sessions/\
              00000000-0000-0000-0000-000000000003",
         ),
         (Method::POST, "/api/v1/groups"),
+        (
+            Method::PATCH,
+            "/api/v1/groups/00000000-0000-0000-0000-000000000004",
+        ),
+        (
+            Method::DELETE,
+            "/api/v1/groups/00000000-0000-0000-0000-000000000004",
+        ),
         (Method::POST, "/api/v1/applications"),
+        (
+            Method::PUT,
+            "/api/v1/applications/00000000-0000-0000-0000-000000000005",
+        ),
+        (
+            Method::DELETE,
+            "/api/v1/applications/00000000-0000-0000-0000-000000000005",
+        ),
+        (
+            Method::POST,
+            "/api/v1/applications/00000000-0000-0000-0000-000000000005/secret",
+        ),
         (
             Method::PUT,
             "/api/v1/applications/00000000-0000-0000-0000-000000000005/groups/\
@@ -573,6 +601,10 @@ async fn sessions_without_dependencies() {
     assert_eq!(header_of(&page, "location"), "/");
     assert_eq!(header_of(&page, "cache-control"), "no-store");
     let events = with_headers(Method::GET, "/api/v1/audit-events", &[], "").await;
+    assert_eq!(events.status(), StatusCode::UNAUTHORIZED);
+    // Who asks comes before what is asked.
+    let refused = "/api/v1/audit-events?group_id=test";
+    let events = with_headers(Method::GET, refused, &[], "").await;
     assert_eq!(events.status(), StatusCode::UNAUTHORIZED);
     let origins = [origin.clone()];
     let ended = with_headers(Method::DELETE, "/api/v1/session", &origins, "").await;

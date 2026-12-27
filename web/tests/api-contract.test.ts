@@ -104,6 +104,7 @@ const application: ApplicationResponse = {
   client_id: id,
   name: "test-wiki",
   callbacks: ["https://app.kauth.test/cb"],
+  sign_out_addresses: ["https://app.kauth.test"],
 };
 
 const accounts: Cases<AccountsApi> = {
@@ -124,6 +125,8 @@ const accounts: Cases<AccountsApi> = {
   recover: { args: [id], reply: { account: member, activation } },
   grantAdministrator: { args: [id], reply: { ...member, is_administrator: true } },
   revokeAdministrator: { args: [id], reply: member },
+  reactivate: { args: [id], reply: member },
+  groups: { args: [id], reply: { groups: [group] } },
   setEmail: {
     args: [id, { email: "test-member@example.test" }],
     reply: { ...member, email: "test-member@example.test" },
@@ -146,6 +149,9 @@ const groups: Cases<GroupsApi> = {
   members: { args: [id], reply: { members: [member] } },
   addMember: { args: [id, id], reply: undefined },
   removeMember: { args: [id, id], reply: undefined },
+  rename: { args: [id, { name: "test-renamed" }], reply: group },
+  remove: { args: [id], reply: undefined },
+  applications: { args: [id], reply: { applications: [application] } },
 };
 
 const applications: Cases<ApplicationsApi> = {
@@ -154,7 +160,20 @@ const applications: Cases<ApplicationsApi> = {
     args: [{ name: "test-wiki", callbacks: application.callbacks }],
     reply: { application, client_secret: "0".repeat(64) },
   },
-  groups: { args: [id], reply: { groups: [group] } },
+  edit: {
+    args: [
+      id,
+      {
+        name: "test-wiki",
+        callbacks: application.callbacks,
+        sign_out_addresses: application.sign_out_addresses,
+      },
+    ],
+    reply: application,
+  },
+  renewSecret: { args: [id], reply: { application, client_secret: "1".repeat(64) } },
+  remove: { args: [id], reply: undefined },
+  groups:{ args: [id], reply: { groups: [group] } },
   allowGroup: { args: [id, id], reply: undefined },
   removeGroup: { args: [id, id], reply: undefined },
 };
@@ -177,8 +196,10 @@ const audit: Cases<AuditApi> = {
           target_username: "test-member",
           group_id: id,
           group_name: "test-group",
+          group_deleted: true,
           application_id: id,
           application_name: "test-wiki",
+          application_deleted: true,
           passkey_id: id,
           session_id: id,
         },
@@ -195,8 +216,10 @@ const audit: Cases<AuditApi> = {
           target_username: null,
           group_id: null,
           group_name: null,
+          group_deleted: false,
           application_id: null,
           application_name: null,
+          application_deleted: false,
           passkey_id: null,
           session_id: null,
         },
@@ -213,8 +236,10 @@ const audit: Cases<AuditApi> = {
           target_username: "test-admin",
           group_id: null,
           group_name: null,
+          group_deleted: false,
           application_id: null,
           application_name: null,
+          application_deleted: false,
           passkey_id: null,
           session_id: null,
         },
@@ -311,6 +336,17 @@ describe("console clients against openapi.json", () => {
     expect(url).toBe("/api/v1/audit-events");
   });
 
+  it.each(["account", "group", "application"] as const)("sends a documented %s filter", async (kind) => {
+    let url: unknown;
+    await createAuditApi(async (input) => {
+      url = input;
+      return Response.json({});
+    }).list({ before: 3, operation: "sign_in", subject: { kind, id } });
+    expect(url).toBe(`/api/v1/audit-events?before=3&operation=sign_in&${kind}_id=${id}`);
+    const documented = document.paths["/api/v1/audit-events"].get!.parameters!;
+    expect(documented.map((parameter) => parameter.name)).toContain(`${kind}_id`);
+  });
+
   it("has the error codes of the covered pages", () => {
     const uncovered = ["enrollment_rejected", "sign_in_rejected", "passkey_rejected", "last_passkey"];
     const expected = ERROR_CODES.filter((code) => !uncovered.includes(code)).sort();
@@ -329,7 +365,7 @@ describe("console clients against openapi.json", () => {
 
   it("knows every place that calls the API", () => {
     expect(readdirSync(path("../src/api")).sort()).toEqual(
-      ["accounts", "applications", "audit", "enrollment", "groups", "http", "passkeys", "session"].map(
+      ["accounts", "applications", "audit", "enrollment", "groups", "http", "passkeys", "session", "sign-out"].map(
         (name) => `${name}.ts`,
       ),
     );

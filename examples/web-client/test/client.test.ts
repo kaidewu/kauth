@@ -373,6 +373,49 @@ test("local sign-out needs a same-origin POST and ends only what it names", asyn
   await assertEnded(session);
 });
 
+/** Not through `get`: the redirect carries the ID token, which the last test looks for. */
+async function signOutOfKauth(cookies: string[], site = "same-origin") {
+  const response = await fetch(`${base}/logout/kauth`, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "sec-fetch-site": site, cookie: cookies.join("; ") },
+  });
+  await response.text();
+  const location = response.headers.get("location");
+  return {
+    status: response.status,
+    target: location === null ? undefined : new URL(location),
+    cleared: setCookies(response.headers).map((c) => [c.split(";")[0], c.endsWith("Max-Age=0")]),
+  };
+}
+
+test("sign-out of Kauth ends the local session and sends its ID token to Kauth", async () => {
+  const { session } = await assertSignedIn();
+  const idToken = fake.secrets.at(-1);
+  const refused = await signOutOfKauth([session], "cross-site");
+  assert.deepEqual([refused.status, refused.target, refused.cleared], [403, undefined, []]);
+  assert.equal((await get("/account", [session])).status, 200);
+
+  const done = await signOutOfKauth([session]);
+  assert.equal(done.status, 303);
+  assert.equal(done.target?.origin + (done.target?.pathname ?? ""), `${fake.issuer}/oidc/logout`);
+  // Booleans, so that a failure prints no token.
+  assert.ok(done.target?.searchParams.get("id_token_hint") === idToken);
+  assert.equal(done.target?.searchParams.get("client_id"), CLIENT_ID);
+  assert.equal(done.target?.searchParams.get("post_logout_redirect_uri"), `${PUBLIC_URL}/`);
+  assert.deepEqual(done.cleared, [
+    ["__Host-session=", true],
+    ["__Host-login=", true],
+  ]);
+  await assertEnded(session);
+
+  const without = await signOutOfKauth([session]);
+  assert.deepEqual(
+    [...(without.target?.searchParams.keys() ?? [])].sort(),
+    ["client_id", "post_logout_redirect_uri"],
+  );
+});
+
 test("too many pending sign-ins drop the oldest", async () => {
   const oldest = await begin();
   for (let i = 0; i < 1000; i++) await get("/login");

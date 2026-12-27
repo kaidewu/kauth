@@ -64,6 +64,10 @@ fn route_label(path: &str) -> &'static str {
         "account_activation_code"
     } else if path.starts_with("/api/v1/accounts/") && path.ends_with("/disable") {
         "account_disable"
+    } else if path.starts_with("/api/v1/accounts/") && path.ends_with("/reactivate") {
+        "account_reactivate"
+    } else if path.starts_with("/api/v1/accounts/") && path.ends_with("/groups") {
+        "account_groups"
     } else if path.starts_with("/api/v1/accounts/") && path.ends_with("/recover") {
         "account_recover"
     } else if path.starts_with("/api/v1/accounts/") && path.ends_with("/administrator") {
@@ -83,6 +87,13 @@ fn route_label(path: &str) -> &'static str {
         "groups_page"
     } else if path == "/api/v1/groups" {
         "groups"
+    } else if path
+        .strip_prefix("/api/v1/groups/")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        "group"
+    } else if path.starts_with("/api/v1/groups/") && path.ends_with("/applications") {
+        "group_applications"
     } else if path.starts_with("/api/v1/groups/") && path.ends_with("/members") {
         "group_members"
     } else if path.starts_with("/api/v1/groups/") && path.contains("/members/") {
@@ -95,6 +106,13 @@ fn route_label(path: &str) -> &'static str {
         "application_groups"
     } else if path.starts_with("/api/v1/applications/") && path.contains("/groups/") {
         "application_group"
+    } else if path
+        .strip_prefix("/api/v1/applications/")
+        .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+    {
+        "application"
+    } else if path.starts_with("/api/v1/applications/") && path.ends_with("/secret") {
+        "application_secret"
     } else if path == "/audit" {
         "audit_page"
     } else if path == "/api/v1/audit-events" {
@@ -121,6 +139,10 @@ fn route_label(path: &str) -> &'static str {
         "oidc_authorize"
     } else if path == "/oidc/token" {
         "oidc_token"
+    } else if path == "/oidc/logout" {
+        "oidc_logout"
+    } else if path == "/api/v1/sign-out" {
+        "sign_out"
     } else if path.starts_with("/assets/") {
         "asset"
     } else {
@@ -179,6 +201,8 @@ mod tests {
         assert_eq!(route_label("/oidc/jwks"), "oidc_jwks");
         assert_eq!(route_label("/oidc/authorize"), "oidc_authorize");
         assert_eq!(route_label("/oidc/token"), "oidc_token");
+        assert_eq!(route_label("/oidc/logout"), "oidc_logout");
+        assert_eq!(route_label("/api/v1/sign-out"), "sign_out");
         assert_eq!(route_label("/passkeys"), "passkeys_page");
         assert_eq!(route_label("/api/v1/passkeys"), "passkeys");
         assert_eq!(route_label("/api/v1/passkeys/options"), "passkey_options");
@@ -197,6 +221,11 @@ mod tests {
         assert_eq!(route_label("/api/v1/accounts/x/recover"), "account_recover");
         assert_eq!(route_label("/api/v1/accounts/x/email"), "account_email");
         assert_eq!(
+            route_label("/api/v1/accounts/x/reactivate"),
+            "account_reactivate"
+        );
+        assert_eq!(route_label("/api/v1/accounts/x/groups"), "account_groups");
+        assert_eq!(
             route_label("/api/v1/accounts/x/administrator"),
             "account_administrator"
         );
@@ -210,6 +239,13 @@ mod tests {
         );
         assert_eq!(route_label("/groups"), "groups_page");
         assert_eq!(route_label("/api/v1/groups"), "groups");
+        assert_eq!(route_label("/api/v1/groups/x"), "group");
+        assert_eq!(
+            route_label("/api/v1/groups/x/applications"),
+            "group_applications"
+        );
+        assert_eq!(route_label("/api/v1/groups/"), "unmatched");
+        assert_eq!(route_label("/api/v1/groups/x/y"), "unmatched");
         assert_eq!(route_label("/api/v1/groups/x/members"), "group_members");
         assert_eq!(route_label("/api/v1/groups/x/members/y"), "group_member");
         assert_eq!(route_label("/applications"), "applications_page");
@@ -222,6 +258,14 @@ mod tests {
             route_label("/api/v1/applications/x/groups/y"),
             "application_group"
         );
+        assert_eq!(route_label("/api/v1/applications/x"), "application");
+        assert_eq!(route_label("/api/v1/applications/secret"), "application");
+        assert_eq!(
+            route_label("/api/v1/applications/x/secret"),
+            "application_secret"
+        );
+        assert_eq!(route_label("/api/v1/applications/"), "unmatched");
+        assert_eq!(route_label("/api/v1/applications/x/y"), "unmatched");
         assert_eq!(route_label("/audit"), "audit_page");
         assert_eq!(route_label("/api/v1/audit-events"), "audit_events");
         assert_eq!(route_label("/api/v1/accounts/x/y"), "unmatched");

@@ -11,6 +11,8 @@ export interface Identity {
   iss: string;
   sub: string;
   expiresAt: number;
+  /** Kept on the server, to tell Kauth which session to close at sign-out. */
+  idToken: string;
 }
 
 export class KauthClient {
@@ -65,9 +67,18 @@ export class KauthClient {
       idTokenExpected: true,
     });
     const claims = tokens.claims();
-    if (!claims) throw new Error("no ID token");
-    // The tokens are dropped here; only the identity and its deadline are kept.
-    return { iss: claims.iss, sub: claims.sub, expiresAt: claims.exp };
+    const idToken = tokens.id_token;
+    if (!claims || !idToken) throw new Error("no ID token");
+    // The access token is dropped here.
+    return { iss: claims.iss, sub: claims.sub, expiresAt: claims.exp, idToken };
+  }
+
+  /** Where the browser goes so that Kauth closes its own session too. */
+  endSession(idToken: string | undefined, returnTo: string): URL {
+    return client.buildEndSessionUrl(this.#config, {
+      post_logout_redirect_uri: returnTo,
+      ...(idToken && { id_token_hint: idToken }),
+    });
   }
 }
 

@@ -1,12 +1,14 @@
 mod common;
 
-use common::{GroupAuditRow, TestDatabase, count, execute, group_audit_rows};
+use std::time::Duration;
+
+use common::{GroupAuditRow, TestDatabase, count, execute, group_audit_rows, wait_for_lock_wait};
 use kauth::domain::{
-    AccountRejection, ActiveSession, BrowserToken, GroupName, GroupRejection,
+    AccountRejection, ActiveSession, BrowserToken, Group, GroupName, GroupRejection,
     SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS, TokenPurpose, Username,
 };
 use kauth::storage::{DependencyError, PostgresStore};
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
 
 const ADMIN: Uuid = Uuid::from_u128(1);
@@ -262,6 +264,11 @@ async fn an_actor_that_lost_its_rights_or_session_changes_nothing() {
         assert_eq!(added, Ok(Err(expected)));
         let removed = store.remove_group_member(&acting, group, MEMBER).await;
         assert_eq!(removed, Ok(Err(expected)));
+        let renamed = store
+            .rename_group(&acting, group, &name("test-renamed"))
+            .await;
+        assert_eq!(renamed, Ok(Err(expected)));
+        assert_eq!(store.delete_group(&acting, group).await, Ok(Err(expected)));
 
         let reason = Some(rejection.as_str());
         let seen = |id| (!by_account).then_some(id);
@@ -270,8 +277,10 @@ async fn an_actor_that_lost_its_rights_or_session_changes_nothing() {
             row("group_create", None, None, reason),
             row("group_member_add", seen(OTHER), Some(group), reason),
             row("group_member_remove", seen(MEMBER), Some(group), reason),
+            row("group_rename", None, Some(group), reason),
+            row("group_delete", None, Some(group), reason),
         ];
-        assert_eq!(rows[rows.len() - 3..], last);
+        assert_eq!(rows[rows.len() - 5..], last);
         execute(
             &mut fixture.raw,
             "UPDATE accounts SET is_administrator = true, status = 'active' \
@@ -281,9 +290,11 @@ async fn an_actor_that_lost_its_rights_or_session_changes_nothing() {
     }
     assert_eq!(
         group_audit_rows(&mut fixture.raw).await.len(),
-        seeded + 5 * 3
+        seeded + 5 * 5
     );
     assert_eq!(count(&mut fixture.raw, "groups").await, 1);
+    let listed = fixture.store.groups().await.expect("groups");
+    assert_eq!(listed[0].name, name("test-group"));
     let kept = [member(MEMBER, "test-member")];
     assert_eq!(fixture.members(group).await, kept);
     fixture.drop_database().await;
@@ -302,7 +313,7 @@ async fn concurrent_equal_changes_make_one_row() {
     let other = fixture.database.store().await;
     other.ping().await.expect("warm up");
 
-    // Two actors, so that only the unique name serializes the creates.
+    // Two actors, so that only the claim lock serializes the creates.
     let group_name = name("test-group");
     let (first, second) = tokio::join!(
         fixture.store.create_group(&acting, &group_name),
@@ -351,6 +362,43 @@ async fn recovery_and_disable_keep_memberships() {
     assert_eq!(removed, Ok(Ok(true)));
     let added = store.add_group_member(&acting, group, MEMBER).await;
     assert_eq!(added, Ok(Ok(true)));
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn an_account_lists_only_its_groups_by_name() {
+    let mut fixture = Fixture::new().await;
+    let acting = fixture.session(ADMIN).await;
+    let readers = fixture.group(&acting, "test-readers").await;
+    let family = fixture.group(&acting, "test-family").await;
+    let other = fixture.group(&acting, "test-other-group").await;
+    for (group, account) in [(readers, MEMBER), (family, MEMBER), (other, OTHER)] {
+        let added = fixture
+            .store
+            .add_group_member(&acting, group, account)
+            .await;
+        assert_eq!(added, Ok(Ok(true)));
+    }
+    let disabled = fixture.store.disable_account(ADMIN, MEMBER).await;
+    assert!(disabled.expect("disable").is_ok());
+    let both = vec![
+        group_value(family, "test-family"),
+        group_value(readers, "test-readers"),
+    ];
+    let store = &fixture.store;
+    assert_eq!(store.account_groups(MEMBER).await, Ok(Some(both)));
+    assert_eq!(store.account_groups(ADMIN).await, Ok(Some(Vec::new())));
+    assert_eq!(store.account_groups(Uuid::new_v4()).await, Ok(None));
+
+    let renamed = store
+        .rename_group(&acting, readers, &name("test-archive"))
+        .await;
+    assert!(renamed.expect("rename").is_ok());
+    let deleted = store.delete_group(&acting, family).await;
+    assert!(deleted.expect("delete").is_ok());
+    let left = vec![group_value(readers, "test-archive")];
+    assert_eq!(store.account_groups(MEMBER).await, Ok(Some(left)));
     fixture.drop_database().await;
 }
 
@@ -430,8 +478,354 @@ async fn a_failed_audit_insert_changes_nothing() {
     assert_eq!(added, Err(DependencyError::Other));
     let removed = store.remove_group_member(&acting, group, MEMBER).await;
     assert_eq!(removed, Err(DependencyError::Other));
+    let renamed = store
+        .rename_group(&acting, group, &name("test-renamed"))
+        .await;
+    assert_eq!(renamed, Err(DependencyError::Other));
+    let deleted = store.delete_group(&acting, group).await;
+    assert_eq!(deleted, Err(DependencyError::Other));
     assert_eq!(count(&mut fixture.raw, "groups").await, 1);
+    let listed = fixture.store.groups().await.expect("groups");
+    assert_eq!(listed[0].name, name("test-group"));
     let kept = [member(MEMBER, "test-member")];
     assert_eq!(fixture.members(group).await, kept);
+    assert_eq!(count(&mut fixture.raw, "deleted_names").await, 0);
+    fixture.drop_database().await;
+}
+
+fn group_value(id: Uuid, raw: &str) -> Group {
+    Group {
+        id,
+        name: name(raw),
+    }
+}
+
+async fn application(conn: &mut PgConnection) -> Uuid {
+    execute(
+        conn,
+        "INSERT INTO applications (id, name, callbacks, secret_hash) VALUES \
+         ('00000000-0000-0000-0000-000000000009', 'test-application', \
+         '{https://test.invalid/callback}', decode(repeat('00', 32), 'hex'))",
+    )
+    .await;
+    Uuid::from_u128(9)
+}
+
+async fn kept_names(conn: &mut PgConnection) -> Vec<(String, Uuid, String)> {
+    sqlx::query_as("SELECT kind, id, name FROM deleted_names ORDER BY name")
+        .fetch_all(conn)
+        .await
+        .expect("kept names")
+}
+
+fn kept(id: Uuid, raw: &str) -> (String, Uuid, String) {
+    ("group".to_owned(), id, raw.to_owned())
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_rename_keeps_members_and_allowed_applications() {
+    let mut fixture = Fixture::new().await;
+    let acting = fixture.session(ADMIN).await;
+    let group = fixture.group(&acting, "test-group").await;
+    let other = fixture.group(&acting, "test-other-group").await;
+    let added = fixture.store.add_group_member(&acting, group, MEMBER).await;
+    assert_eq!(added, Ok(Ok(true)));
+    let app = application(&mut fixture.raw).await;
+    let store = &fixture.store;
+    let allowed = store.add_application_group(&acting, app, group).await;
+    assert_eq!(allowed, Ok(Ok(true)));
+
+    let renamed = group_value(group, "test-renamed");
+    for (raw, changed) in [("test-renamed", true), (" Test-RENAMED ", false)] {
+        let outcome = store.rename_group(&acting, group, &name(raw)).await;
+        assert_eq!(outcome, Ok(Ok((renamed.clone(), changed))));
+    }
+    let taken = store
+        .rename_group(&acting, group, &name("test-other-group"))
+        .await;
+    assert_eq!(taken, Ok(Err(GroupRejection::NameTaken)));
+    let unknown = store
+        .rename_group(&acting, Uuid::new_v4(), &name("test-other-group"))
+        .await;
+    assert_eq!(unknown, Ok(Err(GroupRejection::UnknownGroup)));
+
+    let kept = [member(MEMBER, "test-member")];
+    assert_eq!(fixture.members(group).await, kept);
+    let allowed = fixture.store.application_groups(app).await.expect("groups");
+    assert_eq!(allowed, Some(vec![renamed]));
+    let rows = group_audit_rows(&mut fixture.raw).await;
+    let expected = [
+        row("group_rename", None, Some(group), None),
+        row("group_rename", None, Some(group), Some("group_name_taken")),
+        row("group_rename", None, None, Some("unknown_group")),
+    ];
+    assert_eq!(rows[3..], expected);
+    assert_eq!(fixture.members(other).await, []);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_delete_keeps_the_accounts_and_the_name_and_is_refused_while_in_use() {
+    let mut fixture = Fixture::new().await;
+    let acting = fixture.session(ADMIN).await;
+    let group = fixture.group(&acting, "test-group").await;
+    for account in [MEMBER, OTHER] {
+        let added = fixture
+            .store
+            .add_group_member(&acting, group, account)
+            .await;
+        assert_eq!(added, Ok(Ok(true)));
+    }
+    let app = application(&mut fixture.raw).await;
+    let store = &fixture.store;
+    let allowed = store.add_application_group(&acting, app, group).await;
+    assert_eq!(allowed, Ok(Ok(true)));
+    let refused = store.delete_group(&acting, group).await;
+    assert_eq!(refused, Ok(Err(GroupRejection::InUse)));
+    assert_eq!(fixture.members(group).await.len(), 2);
+    assert_eq!(count(&mut fixture.raw, "deleted_names").await, 0);
+
+    let store = &fixture.store;
+    let removed = store.remove_application_group(&acting, app, group).await;
+    assert_eq!(removed, Ok(Ok(true)));
+    assert_eq!(store.delete_group(&acting, group).await, Ok(Ok(())));
+    let gone = Ok(Err(GroupRejection::UnknownGroup));
+    assert_eq!(store.delete_group(&acting, group).await, gone);
+    let renamed = store
+        .rename_group(&acting, group, &name("test-renamed"))
+        .await;
+    assert_eq!(renamed, Ok(Err(GroupRejection::UnknownGroup)));
+    assert_eq!(store.group_members(group).await, Ok(None));
+    assert_eq!(count(&mut fixture.raw, "groups").await, 0);
+    assert_eq!(count(&mut fixture.raw, "group_members").await, 0);
+    assert_eq!(count(&mut fixture.raw, "accounts").await, 3);
+    let expected = [kept(group, "test-group")];
+    assert_eq!(kept_names(&mut fixture.raw).await, expected);
+
+    let rows = group_audit_rows(&mut fixture.raw).await;
+    let expected = [
+        row("group_delete", None, Some(group), Some("group_in_use")),
+        row("group_delete", None, Some(group), None),
+        row("group_delete", None, None, Some("unknown_group")),
+        row("group_rename", None, None, Some("unknown_group")),
+    ];
+    assert_eq!(rows[3..], expected);
+    fixture.drop_database().await;
+}
+
+/// Runs `call` while another transaction holds `sql`, which commits once the call waits for it.
+async fn behind<T>(
+    database: &TestDatabase,
+    sql: &'static str,
+    group: Uuid,
+    call: impl Future<Output = T>,
+) -> T {
+    let mut holder = database.raw().await;
+    let mut probe = database.raw().await;
+    let mut held = holder.begin().await.expect("begin");
+    sqlx::query(sql)
+        .bind(group)
+        .execute(&mut *held)
+        .await
+        .expect("hold");
+    let release = async {
+        wait_for_lock_wait(&mut probe).await;
+        held.commit().await.expect("release");
+    };
+    tokio::join!(call, release).0
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn changes_wait_for_a_delete_or_a_rename_in_progress() {
+    let mut fixture = Fixture::new().await;
+    let acting = fixture.session(ADMIN).await;
+    let group = fixture.group(&acting, "test-group").await;
+    let (database, store) = (&fixture.database, &fixture.store);
+
+    let rename = "UPDATE groups SET name = 'test-renamed' WHERE id = $1";
+    let add = store.add_group_member(&acting, group, MEMBER);
+    assert_eq!(behind(database, rename, group, add).await, Ok(Ok(true)));
+
+    let delete = "WITH gone AS (DELETE FROM group_members WHERE group_id = $1) \
+                  DELETE FROM groups WHERE id = $1";
+    let add = store.add_group_member(&acting, group, OTHER);
+    let refused = Ok(Err(GroupRejection::UnknownGroup));
+    assert_eq!(behind(database, delete, group, add).await, refused);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_delete_waits_for_a_membership_or_an_assignment_in_progress() {
+    let mut fixture = Fixture::new().await;
+    let acting = fixture.session(ADMIN).await;
+    let joined = fixture.group(&acting, "test-joined").await;
+    let allowed = fixture.group(&acting, "test-allowed").await;
+    application(&mut fixture.raw).await;
+    let (database, store) = (&fixture.database, &fixture.store);
+
+    // `MEMBER`: the foreign key locks the account, which must not be the actor's.
+    let join = "INSERT INTO group_members (group_id, account_id) \
+                VALUES ($1, '00000000-0000-0000-0000-000000000002')";
+    let delete = store.delete_group(&acting, joined);
+    assert_eq!(behind(database, join, joined, delete).await, Ok(Ok(())));
+
+    let allow = "INSERT INTO application_groups (group_id, application_id) \
+                 VALUES ($1, '00000000-0000-0000-0000-000000000009')";
+    let delete = store.delete_group(&acting, allowed);
+    let refused = Ok(Err(GroupRejection::InUse));
+    assert_eq!(behind(database, allow, allowed, delete).await, refused);
+    assert_eq!(count(&mut fixture.raw, "groups").await, 1);
+    assert_eq!(count(&mut fixture.raw, "group_members").await, 0);
+    fixture.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn create_rename_and_delete_wait_for_the_claim_lock_before_any_row() {
+    let mut fixture = Fixture::new().await;
+    let acting = fixture.session(ADMIN).await;
+    let renamed = fixture.group(&acting, "test-renaming").await;
+    let deleted = fixture.group(&acting, "test-deleting").await;
+    let mut holder = fixture.database.raw().await;
+    let mut probe = fixture.database.raw().await;
+    let mut held = holder.begin().await.expect("begin");
+    sqlx::query("SELECT pg_advisory_xact_lock(5002)")
+        .execute(&mut *held)
+        .await
+        .expect("hold the claim lock");
+
+    let (new, after) = (name("test-new"), name("test-renamed"));
+    let release = async {
+        let all_wait = async {
+            loop {
+                let waiting: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                     AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+                )
+                .fetch_one(&mut probe)
+                .await
+                .expect("locks");
+                if waiting == 3 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), all_wait)
+            .await
+            .expect("every call waits for the claim lock");
+        sqlx::query("SELECT id FROM accounts FOR UPDATE NOWAIT")
+            .execute(&mut probe)
+            .await
+            .expect("no account row is locked yet");
+        held.commit().await.expect("release");
+    };
+    let store = &fixture.store;
+    let (created, renamed, deleted, ()) = tokio::join!(
+        store.create_group(&acting, &new),
+        store.rename_group(&acting, renamed, &after),
+        store.delete_group(&acting, deleted),
+        release,
+    );
+    assert!(matches!(created, Ok(Ok(_))));
+    assert!(matches!(renamed, Ok(Ok((_, true)))));
+    assert_eq!(deleted, Ok(Ok(())));
+    fixture.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn claims_from_two_stores_never_fail() {
+    let mut fixture = Fixture::new().await;
+    let second_admin = Uuid::from_u128(4);
+    fixture
+        .insert(second_admin, "test-second-admin", "active", true)
+        .await;
+    // Two actors, so that the account locks do not serialize the calls.
+    let acting = fixture.session(ADMIN).await;
+    let other_acting = fixture.session(second_admin).await;
+    let other = fixture.database.store().await;
+    other.ping().await.expect("warm up");
+    let taken = GroupRejection::NameTaken;
+    let gone = GroupRejection::UnknownGroup;
+
+    for round in 0..20 {
+        let label = |what: &str| format!("test-{what}-{round}");
+        let first = fixture.group(&acting, &label("first")).await;
+        let second = fixture.group(&acting, &label("second")).await;
+        let store = &fixture.store;
+
+        let wanted = name(&label("wanted"));
+        let (one, two) = tokio::join!(
+            store.rename_group(&acting, first, &wanted),
+            other.rename_group(&other_acting, second, &wanted),
+        );
+        let lost = [one.expect("one").err(), two.expect("two").err()];
+        let lost: Vec<_> = lost.into_iter().flatten().collect();
+        assert_eq!(lost, [taken], "rename against rename, round {round}");
+
+        let claimed = name(&label("claimed"));
+        let (one, two) = tokio::join!(
+            store.create_group(&acting, &claimed),
+            other.rename_group(&other_acting, first, &claimed),
+        );
+        let lost = [one.expect("create").err(), two.expect("rename").err()];
+        let lost: Vec<_> = lost.into_iter().flatten().collect();
+        assert_eq!(lost, [taken], "create against rename, round {round}");
+
+        // The rename frees the name that the create wants.
+        let freed = fixture.group(&acting, &label("freed")).await;
+        let (old, new) = (name(&label("freed")), name(&label("moved")));
+        let (one, two) = tokio::join!(
+            store.create_group(&acting, &old),
+            other.rename_group(&other_acting, freed, &new),
+        );
+        assert!(matches!(two, Ok(Ok((_, true)))), "round {round}");
+        let created = one.expect("create of a freed name");
+        assert!(created.is_ok() || created == Err(taken), "round {round}");
+
+        let doomed = fixture.group(&acting, &label("doomed")).await;
+        let held = name(&label("doomed"));
+        let (one, two) = tokio::join!(
+            store.create_group(&acting, &held),
+            other.delete_group(&other_acting, doomed),
+        );
+        assert_eq!(two, Ok(Ok(())), "round {round}");
+        let created = one.expect("create of a taken name");
+        assert!(created.is_ok() || created == Err(taken), "round {round}");
+
+        let both = fixture.group(&acting, &label("both")).await;
+        let after = name(&label("after"));
+        let (one, two) = tokio::join!(
+            store.rename_group(&acting, both, &after),
+            other.delete_group(&other_acting, both),
+        );
+        assert_eq!(two, Ok(Ok(())), "round {round}");
+        let renamed = one.expect("rename against delete");
+        let last = if renamed.is_ok() {
+            label("after")
+        } else {
+            assert_eq!(renamed, Err(gone), "round {round}");
+            label("both")
+        };
+        let found = kept_names(&mut fixture.raw).await;
+        assert!(found.contains(&kept(both, &last)), "round {round}");
+
+        let twice = fixture.group(&acting, &label("twice")).await;
+        let (one, two) = tokio::join!(
+            store.delete_group(&acting, twice),
+            other.delete_group(&other_acting, twice),
+        );
+        let lost = [one.expect("one").err(), two.expect("two").err()];
+        let lost: Vec<_> = lost.into_iter().flatten().collect();
+        assert_eq!(lost, [gone], "delete against delete, round {round}");
+        let found = kept_names(&mut fixture.raw).await;
+        assert_eq!(found.iter().filter(|row| row.1 == twice).count(), 1);
+    }
+    drop(other);
     fixture.drop_database().await;
 }

@@ -10,9 +10,10 @@ use crate::config::{ConfigError, LogLevel, Settings};
 use crate::domain::{RelyingPartyError, relying_party};
 use crate::services::{
     AccountService, ApplicationService, AuditService, AuthorizationService, EnrollmentService,
-    GroupService, HealthService, PasskeyService, SessionService, SignInService, TokenService,
+    GroupService, HealthService, PasskeyService, SessionService, SignInService, SignOutService,
+    TokenService,
 };
-use crate::startup::Startup;
+use crate::startup::{Startup, daily};
 use crate::storage::{DependencyError, SharedDependencies};
 use crate::telemetry;
 
@@ -95,6 +96,11 @@ impl App {
                 self.settings.public_origin.clone(),
                 self.settings.signing_key.clone(),
             )),
+            sign_out: Arc::new(SignOutService::new(
+                self.dependencies.clone(),
+                self.settings.public_origin.clone(),
+                self.settings.signing_key.clone(),
+            )),
             origin: self.settings.public_origin.clone(),
             signing_key: self.settings.signing_key.clone(),
         };
@@ -130,10 +136,13 @@ impl BoundApp {
             let _ = signal_tx.send(true);
         });
         let startup = Startup::new(&self.app.settings, self.app.dependencies.clone());
+        let audit = self.services.audit.clone();
         let startup_task = tokio::spawn(async move {
             let outcome = startup.run().await;
             if outcome.is_err() {
                 let _ = stop_tx.send(true);
+            } else {
+                daily(|| audit.expire()).await;
             }
             outcome
         });

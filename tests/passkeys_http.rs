@@ -131,7 +131,7 @@ impl Creating {
     fn excluded(&self) -> Vec<Vec<u8>> {
         let options = &self.response.options.public_key;
         let excluded = options.exclude_credentials.iter().flatten();
-        excluded.map(|c| c.id.as_slice().to_vec()).collect()
+        excluded.map(|c| c.id.to_vec()).collect()
     }
 }
 
@@ -328,7 +328,7 @@ impl Fixture {
         Opened {
             ceremony_id: typed.ceremony_id,
             challenge: options["challenge"].as_str().expect("challenge").to_owned(),
-            allowed: allowed.map(|c| c.id.as_slice().to_vec()).collect(),
+            allowed: allowed.map(|c| c.id.to_vec()).collect(),
         }
     }
 

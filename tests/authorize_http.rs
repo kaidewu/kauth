@@ -8,8 +8,9 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode, header};
 use common::attestation::register;
+use common::contract::Call;
 use common::http::{ORIGIN, assert_not_in_audit_api, forwarder, redis_store, router, text};
-use common::{TestDatabase, count, execute};
+use common::{TestDatabase, count, execute, wait_for_lock_wait};
 use kauth::config::LogLevel;
 use kauth::domain::{
     ActiveSession, ApplicationName, BrowserToken, Callbacks, GroupName, PublicOrigin, TokenPurpose,
@@ -137,7 +138,7 @@ impl Fixture {
         let name = ApplicationName::parse("test-wiki").expect("synthetic application name");
         let callbacks = Callbacks::parse(&[CALLBACK]).expect("synthetic callbacks");
         let registered = store
-            .register_application(&acting, &name, &callbacks, &[7; 32])
+            .register_application(&acting, &name, &callbacks, &Default::default(), &[7; 32])
             .await;
         let application = registered.expect("register").expect("accepted").id;
         let added = store
@@ -404,6 +405,91 @@ async fn without_redis_only_a_live_session_gets_a_code() {
     granted(&response);
     assert_eq!(fixture.codes().await, 1);
     fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn an_edit_moves_the_callback_that_gets_codes() {
+    let mut fixture = Fixture::new().await;
+    let admin = open_session(&mut fixture.raw, ADMIN).await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let added = "https://app-two.kauth.test/cb";
+    let uri = format!("/api/v1/applications/{}", fixture.application);
+    let edit = Call::new(Method::PUT, "", uri, &admin.cookie).body(
+        &json!({ "name": "test-wiki", "callbacks": [added], "sign_out_addresses": [] }).to_string(),
+    );
+    assert_eq!(edit.send(&fixture.router).await.status(), StatusCode::OK);
+
+    let response = fixture.get(&fixture.path(None, &[]), Some(&session)).await;
+    assert_page(response, StatusCode::BAD_REQUEST, "invalid-request.html").await;
+    assert_eq!(fixture.codes().await, 0);
+    let path = fixture.path(Some(("redirect_uri", added)), &[]);
+    let response = fixture.get(&path, Some(&session)).await;
+    assert!(location(&response).starts_with(&format!("{added}?code=")));
+    assert_eq!(fixture.codes().await, 1);
+    fixture.drop_database().await;
+}
+
+/// The untrusted page, with no redirect, no code and no new event.
+async fn assert_unknown_client(fixture: &mut Fixture, response: Response<Body>, events: i64) {
+    assert_page(response, StatusCode::BAD_REQUEST, "invalid-request.html").await;
+    assert_eq!(fixture.codes().await, 0);
+    assert_eq!(count(&mut fixture.raw, "audit_events").await, events);
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_deleted_application_is_never_redirected_to() {
+    let mut fixture = Fixture::new().await;
+    let admin = open_session(&mut fixture.raw, ADMIN).await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let uri = format!("/api/v1/applications/{}", fixture.application);
+    let delete = Call::new(Method::DELETE, "", uri, &admin.cookie);
+    let status = delete.send(&fixture.router).await.status();
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let events = count(&mut fixture.raw, "audit_events").await;
+
+    for prompt in PROMPTS {
+        for session in [None, Some(&session)] {
+            let response = fixture.get(&fixture.path(None, prompt), session).await;
+            assert_unknown_client(&mut fixture, response, events).await;
+        }
+    }
+    fixture.drop_database().await;
+}
+
+/// Only with a live session: without one, `prompt=none` answers `login_required` from the
+/// application it has already read, as a request ordered before the delete.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_request_that_meets_a_delete_in_progress_is_never_redirected() {
+    for prompt in PROMPTS {
+        let mut fixture = Fixture::new().await;
+        let session = open_session(&mut fixture.raw, MEMBER).await;
+        let events = count(&mut fixture.raw, "audit_events").await;
+        let mut holder = fixture.database.raw().await;
+        let mut watcher = fixture.database.raw().await;
+        execute(&mut holder, "BEGIN").await;
+        for statement in [
+            "DELETE FROM application_groups WHERE application_id = $1",
+            "DELETE FROM applications WHERE id = $1",
+        ] {
+            let deleted = sqlx::query(statement).bind(fixture.application);
+            deleted.execute(&mut holder).await.expect("raw delete");
+        }
+        let path = fixture.path(None, prompt);
+        let (response, ()) = tokio::join!(fixture.get(&path, Some(&session)), async {
+            wait_for_lock_wait(&mut watcher).await;
+            execute(&mut holder, "COMMIT").await;
+        });
+        assert_unknown_client(&mut fixture, response, events).await;
+        drop((holder, watcher));
+        fixture.drop_database().await;
+    }
+    let log = String::from_utf8(logs().lock().expect("log lock").clone()).expect("utf-8");
+    for value in ["app-one.kauth.test", "canary"] {
+        assert!(!log.contains(value), "{value}");
+    }
 }
 
 #[tokio::test]

@@ -1,9 +1,9 @@
 use uuid::Uuid;
 
 use crate::domain::{
-    AuthorizationDecision, AuthorizationError, AuthorizationQuery, AuthorizationRefusal,
-    AuthorizationRequest, BrowserToken, CallbackResponse, PublicOrigin, TokenPurpose,
-    UntrustedRequest, callback_url,
+    AccessDenial, AuthorizationDecision, AuthorizationError, AuthorizationQuery,
+    AuthorizationRefusal, AuthorizationRequest, BrowserToken, CallbackResponse, PublicOrigin,
+    TokenPurpose, UntrustedRequest, callback_url,
 };
 use crate::storage::{Dependencies, DependencyError, SharedDependencies};
 
@@ -112,6 +112,11 @@ impl AuthorizationService {
                 answer_error(AuthorizationError::LoginRequired)
             }
             AuthorizationDecision::SignInRequired => Ok(AuthorizationAnswer::SignInPage),
+            // Deleted since its callbacks were read: never redirect to them.
+            AuthorizationDecision::Denied {
+                denial: AccessDenial::UnknownApplication,
+                ..
+            } => Ok(untrusted(UntrustedRequest::UnknownClient)),
             AuthorizationDecision::Denied { account_id, denial } => {
                 tracing::info!(
                     event = "authorization_denied",

@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use url::form_urlencoded;
 use uuid::Uuid;
 
@@ -5,6 +7,18 @@ use super::{
     AccessDenial, AccountRejection, ApplicationRejection, EnrollmentRejection, ExchangeRejection,
     GroupRejection, PasskeyRejection, RenewalRejection, SignInRejection,
 };
+
+/// How long a security event is kept after it happened.
+pub const AUDIT_RETENTION: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+
+/// The one person, group or application a page is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuditSubject {
+    /// The account acted or was affected.
+    Account(Uuid),
+    Group(Uuid),
+    Application(Uuid),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuditOperation {
@@ -33,10 +47,16 @@ pub enum AuditOperation {
     AdministratorRevoke,
     AccountEmailChange,
     TokenRenewal,
+    GroupRename,
+    GroupDelete,
+    ApplicationEdit,
+    ApplicationSecretRenew,
+    ApplicationDelete,
+    AccountReactivate,
 }
 
 impl AuditOperation {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 31] = [
         Self::AdministratorBootstrap,
         Self::EnrollmentCodeIssue,
         Self::EnrollmentCodeVerify,
@@ -62,6 +82,12 @@ impl AuditOperation {
         Self::AdministratorRevoke,
         Self::AccountEmailChange,
         Self::TokenRenewal,
+        Self::GroupRename,
+        Self::GroupDelete,
+        Self::ApplicationEdit,
+        Self::ApplicationSecretRenew,
+        Self::ApplicationDelete,
+        Self::AccountReactivate,
     ];
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -97,6 +123,12 @@ impl AuditOperation {
             Self::AdministratorRevoke => "administrator_revoke",
             Self::AccountEmailChange => "account_email_change",
             Self::TokenRenewal => "token_renewal",
+            Self::GroupRename => "group_rename",
+            Self::GroupDelete => "group_delete",
+            Self::ApplicationEdit => "application_edit",
+            Self::ApplicationSecretRenew => "application_secret_renew",
+            Self::ApplicationDelete => "application_delete",
+            Self::AccountReactivate => "account_reactivate",
         }
     }
 }
@@ -181,6 +213,7 @@ pub struct AuditQuery {
     /// Only events with a smaller id.
     pub before: Option<i64>,
     pub operation: Option<AuditOperation>,
+    pub subject: Option<AuditSubject>,
 }
 
 impl AuditQuery {
@@ -196,6 +229,16 @@ impl AuditQuery {
                 "operation" if parsed.operation.is_none() => {
                     let operation = AuditOperation::parse(&value);
                     parsed.operation = Some(operation.ok_or(AuditQueryError)?);
+                }
+                name @ ("account_id" | "group_id" | "application_id")
+                    if parsed.subject.is_none() =>
+                {
+                    let id = Uuid::parse_str(&value).map_err(|_| AuditQueryError)?;
+                    parsed.subject = Some(match name {
+                        "account_id" => AuditSubject::Account(id),
+                        "group_id" => AuditSubject::Group(id),
+                        _ => AuditSubject::Application(id),
+                    });
                 }
                 _ => return Err(AuditQueryError),
             }
@@ -219,8 +262,12 @@ pub struct AuditRecord {
     pub target_username: Option<String>,
     pub group_id: Option<Uuid>,
     pub group_name: Option<String>,
+    /// `group_name` is then the name the group had when it was deleted.
+    pub group_deleted: bool,
     pub application_id: Option<Uuid>,
     pub application_name: Option<String>,
+    /// `application_name` is then the name the application had when it was deleted.
+    pub application_deleted: bool,
     pub passkey_id: Option<Uuid>,
     pub session_id: Option<Uuid>,
 }
@@ -246,6 +293,7 @@ mod tests {
             let expected = AuditQuery {
                 before: Some(1),
                 operation: Some(operation),
+                subject: None,
             };
             assert_eq!(AuditQuery::parse(Some(&query)), Ok(expected));
         }
@@ -265,6 +313,48 @@ mod tests {
             "operation=sign_in&operation=sign_in",
         ] {
             assert_eq!(AuditQuery::parse(Some(refused)), Err(AuditQueryError));
+        }
+    }
+
+    #[test]
+    fn a_query_takes_one_subject() {
+        let id = Uuid::from_u128(7);
+        let subjects = [
+            ("account_id", AuditSubject::Account(id)),
+            ("group_id", AuditSubject::Group(id)),
+            ("application_id", AuditSubject::Application(id)),
+        ];
+        for (name, subject) in subjects {
+            let alone = AuditQuery {
+                subject: Some(subject),
+                ..AuditQuery::default()
+            };
+            let query = format!("{name}={id}");
+            assert_eq!(AuditQuery::parse(Some(&query)), Ok(alone));
+            let all = AuditQuery {
+                before: Some(9),
+                operation: Some(AuditOperation::SignIn),
+                subject: Some(subject),
+            };
+            for query in [
+                format!("{name}={id}&operation=sign_in&before=9"),
+                format!("before=9&operation=sign_in&{name}={id}"),
+            ] {
+                assert_eq!(AuditQuery::parse(Some(&query)), Ok(all));
+            }
+            let mut refused = vec![
+                name.to_owned(),
+                format!("{name}="),
+                format!("{name}=test"),
+                format!("{name}={id}0"),
+            ];
+            for (other, _) in subjects {
+                refused.push(format!("{name}={id}&{other}={id}"));
+            }
+            for query in refused {
+                let parsed = AuditQuery::parse(Some(&query));
+                assert_eq!(parsed, Err(AuditQueryError), "{query}");
+            }
         }
     }
 }

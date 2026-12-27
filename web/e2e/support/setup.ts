@@ -38,7 +38,7 @@ export async function submitSignIn(page: Page, username: string) {
 }
 
 /** The administrator sets up a group with the member in it, allowed on the client. */
-export async function setUp(admin: Page, member: Page) {
+export async function setUp(admin: Page, member: Page, signOutAddresses: string[] = []) {
   const bootstrap = runKauth("bootstrap-admin", ADMIN);
   expect(bootstrap.status).toBe(0);
   await enroll(admin, ADMIN, bootstrap.code!);
@@ -56,7 +56,13 @@ export async function setUp(admin: Page, member: Page) {
   const groupId = await createGroup(admin, GROUP);
   await addMember(admin, groupId, memberId);
 
-  const application = await registerApplication(admin, "test-wiki", CALLBACK, groupId);
+  const application = await registerApplication(
+    admin,
+    "test-wiki",
+    CALLBACK,
+    groupId,
+    signOutAddresses,
+  );
   return { memberId, groupId, ...application };
 }
 
@@ -80,11 +86,13 @@ export async function registerApplication(
   name: string,
   callback: string,
   groupId: string,
+  signOutAddresses: string[] = [],
 ) {
   await admin.goto(`${ORIGIN}/applications`);
   await admin.getByRole("button", { name: "New application" }).click();
   await admin.getByLabel("Name", { exact: true }).fill(name);
   await admin.getByLabel("Callback addresses").fill(callback);
+  await admin.getByLabel("Sign-out addresses").fill(signOutAddresses.join("\n"));
   await admin.getByRole("button", { name: "Register application" }).click();
   await expectStatus(admin, APPLICATION_MESSAGES.registered);
   const clientId = (await admin.locator("#registered-client-id").textContent()) ?? "";

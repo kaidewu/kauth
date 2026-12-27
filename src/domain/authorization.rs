@@ -356,7 +356,7 @@ fn once<'a>(pairs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     values.next().is_none().then_some(value.as_str())
 }
 
-fn is_opaque(value: &str) -> bool {
+pub(super) fn is_opaque(value: &str) -> bool {
     value.len() <= MAX_OPAQUE_CHARS && value.bytes().all(|c| (0x20..=0x7E).contains(&c))
 }
 

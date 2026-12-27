@@ -12,6 +12,7 @@ pub mod relying_party;
 pub mod secret_url;
 pub mod session;
 pub mod sign_in;
+pub mod sign_out;
 pub mod signing_key;
 pub mod token;
 
@@ -20,11 +21,11 @@ pub use account::{
 };
 pub use application::{
     AccessDenial, Application, ApplicationName, ApplicationNameError, ApplicationRejection,
-    Callback, CallbackError, Callbacks,
+    Callback, CallbackError, Callbacks, SignOutAddress, SignOutAddressError, SignOutAddresses,
 };
 pub use audit::{
-    AuditActor, AuditEvent, AuditOperation, AuditOutcome, AuditPage, AuditQuery, AuditQueryError,
-    AuditReason, AuditRecord,
+    AUDIT_RETENTION, AuditActor, AuditEvent, AuditOperation, AuditOutcome, AuditPage, AuditQuery,
+    AuditQueryError, AuditReason, AuditRecord, AuditSubject,
 };
 pub use authorization::{
     AUTHORIZATION_CODE_SECS, AuthorizationDecision, AuthorizationError, AuthorizationQuery,
@@ -44,6 +45,9 @@ pub use relying_party::{RelyingPartyError, relying_party};
 pub use secret_url::{DependencyUrlError, SecretUrl};
 pub use session::{ActiveSession, SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS, SessionRecord};
 pub use sign_in::SignInRejection;
+pub use sign_out::{
+    IdTokenHint, MAX_SIGN_OUT_REQUEST_BYTES, SignOutClaim, SignOutDecision, SignOutRequest,
+};
 pub use signing_key::{SigningError, SigningKey, SigningKeyError};
 pub use token::{
     APPLICATION_ACCESS_SECS, ClientAuthentication, ClientCredentials, ExchangeRejection,

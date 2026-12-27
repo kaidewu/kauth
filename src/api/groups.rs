@@ -5,7 +5,7 @@ use axum::extract::{FromRef, Path, RawQuery, State};
 use axum::http::StatusCode;
 use axum::middleware::from_fn_with_state;
 use axum::response::IntoResponse;
-use axum::routing::{get, put};
+use axum::routing::{get, patch, put};
 use axum::{Json, Router};
 use tracing::Instrument;
 use uuid::Uuid;
@@ -16,7 +16,8 @@ use super::origin::require_same_origin;
 use super::session::AdministratorSession;
 use crate::domain::{GroupName, GroupRejection, PublicOrigin};
 use crate::schemas::{
-    CreateGroupRequest, GroupListResponse, GroupMemberListResponse, GroupResponse,
+    ApplicationListResponse, CreateGroupRequest, GroupListResponse, GroupMemberListResponse,
+    GroupResponse, RenameGroupRequest,
 };
 use crate::services::{AccountError, GroupError, GroupService, SessionService};
 
@@ -42,6 +43,11 @@ where
 {
     Router::new()
         .route("/api/v1/groups", get(list).post(create))
+        .route("/api/v1/groups/{group_id}", patch(rename).delete(delete))
+        .route(
+            "/api/v1/groups/{group_id}/applications",
+            get(list_applications),
+        )
         .route("/api/v1/groups/{group_id}/members", get(list_members))
         .route(
             "/api/v1/groups/{group_id}/members/{account_id}",
@@ -83,6 +89,57 @@ async fn create(
         NO_STORE,
         Json(GroupResponse::from(group)),
     ))
+}
+
+async fn rename(
+    State(state): State<GroupsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+    body: Result<Json<RenameGroupRequest>, JsonRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let request = accept(query, body)?;
+    let Ok(Path(group)) = id else {
+        return Err(ApiError::InvalidRequest);
+    };
+    let name = GroupName::parse(&request.name).map_err(|_| ApiError::InvalidRequest)?;
+    // Spawned so a client disconnect cannot drop the denial audit write.
+    let rename = async move { state.groups.rename(&session, group, &name).await };
+    let group = tokio::spawn(rename.in_current_span())
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    Ok((NO_STORE, Json(GroupResponse::from(group))))
+}
+
+async fn delete(
+    State(state): State<GroupsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (None, Ok(Path(group))) = (query, id) else {
+        return Err(ApiError::InvalidRequest);
+    };
+    // Spawned so a client disconnect cannot drop the denial audit write.
+    let delete = async move { state.groups.delete(&session, group).await };
+    tokio::spawn(delete.in_current_span())
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    Ok((StatusCode::NO_CONTENT, NO_STORE))
+}
+
+async fn list_applications(
+    State(state): State<GroupsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (None, Ok(Path(group))) = (query, id) else {
+        return Err(ApiError::InvalidRequest);
+    };
+    let applications = state.groups.applications(session.account_id, group).await?;
+    let applications = applications.into_iter().map(Into::into).collect();
+    Ok((NO_STORE, Json(ApplicationListResponse { applications })))
 }
 
 async fn list_members(
@@ -138,6 +195,7 @@ impl From<GroupError> for ApiError {
         match error {
             GroupError::Rejected(GroupRejection::NameTaken) => Self::GroupNameTaken,
             GroupError::Rejected(GroupRejection::UnknownGroup) => Self::NotFound,
+            GroupError::Rejected(GroupRejection::InUse) => Self::GroupInUse,
             GroupError::Rejected(GroupRejection::Account(rejection)) => {
                 AccountError::Rejected(rejection).into()
             }

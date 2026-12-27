@@ -17,6 +17,7 @@
 !web/audit.html
 !web/denied.html
 !web/invalid-request.html
+!web/sign-out.html
 !web/tsconfig.json
 !web/vite.config.ts
 !web/src

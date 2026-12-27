@@ -39,6 +39,15 @@ pub struct IdTokenClaims<'a> {
     pub groups: Option<Vec<&'a str>>,
 }
 
+/// What sign-out reads from an ID token. No `Debug`.
+#[derive(Deserialize)]
+pub struct IdTokenHintClaims {
+    pub iss: String,
+    pub aud: String,
+    pub sub: String,
+    pub sid: String,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct AccessTokenClaims {
     pub iss: String,

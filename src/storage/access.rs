@@ -17,6 +17,9 @@ pub async fn decide_access(
     application_id: Uuid,
 ) -> Result<Result<Vec<GroupName>, AccessDenial>, DependencyError> {
     let decision = check_access(conn, account_id, application_id).await?;
+    if decision == Err(AccessDenial::UnknownApplication) {
+        return Ok(decision);
+    }
     let event = AuditEvent {
         operation: AuditOperation::ApplicationAccess,
         actor: AuditActor::Account(account_id),
@@ -30,6 +33,20 @@ pub async fn decide_access(
     Ok(decision)
 }
 
+/// Whether the application is still there; it then stays until the transaction ends. An account
+/// that the transaction goes on to reference must be locked before this.
+pub(super) async fn application_remains(
+    conn: &mut PgConnection,
+    application_id: Uuid,
+) -> Result<bool, DependencyError> {
+    let found: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM applications WHERE id = $1 FOR KEY SHARE")
+            .bind(application_id)
+            .fetch_optional(conn)
+            .await?;
+    Ok(found.is_some())
+}
+
 /// Locks the account, then the application, and decides. Writes nothing.
 pub(super) async fn check_access(
     conn: &mut PgConnection,
@@ -41,11 +58,14 @@ pub(super) async fn check_access(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(DependencyError::Other)?;
-    let _: Uuid = sqlx::query_scalar("SELECT id FROM applications WHERE id = $1 FOR SHARE")
-        .bind(application_id)
-        .fetch_optional(&mut *conn)
-        .await?
-        .ok_or(DependencyError::Other)?;
+    let application: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM applications WHERE id = $1 FOR SHARE")
+            .bind(application_id)
+            .fetch_optional(&mut *conn)
+            .await?;
+    if application.is_none() {
+        return Ok(Err(AccessDenial::UnknownApplication));
+    }
     // A separate statement, so that its snapshot follows any wait for the locks.
     // "C", so that the order of `.`, `_` and `-` does not follow the database locale.
     let names: Vec<String> = sqlx::query_scalar(

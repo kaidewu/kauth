@@ -39,6 +39,7 @@ export default defineConfig({
     rolldownOptions: {
       input: [
         "index.html",
+        "sign-out.html",
         "enroll.html",
         "console.html",
         "passkeys.html",

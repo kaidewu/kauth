@@ -1,5 +1,5 @@
-import { expect, test, type Browser, type Page } from "@playwright/test";
-import { AUDIT_MESSAGES } from "../src/views/audit";
+import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
+import { AUDIT_MESSAGES, subjectNote } from "../src/views/audit";
 import { AUDIT_LABELS } from "../src/views/audit-labels";
 import {
   expectAbsentFromLog,
@@ -9,7 +9,7 @@ import {
   ORIGIN,
   SIGN_IN_CREDENTIAL,
 } from "./support/browser";
-import { ADMIN, MEMBER, newPage, setUp, submitSignIn } from "./support/setup";
+import { ADMIN, createGroup, MEMBER, newPage, setUp, submitSignIn } from "./support/setup";
 
 let browser: Browser;
 let close: () => Promise<void>;
@@ -70,8 +70,107 @@ test("an administrator reviews and filters events that a member cannot read", as
   await expect(items).toHaveCount(1);
   await expect(item(AUDIT_LABELS.group_create, "Group: test-readers")).toHaveCount(1);
   await filter.selectOption("passkey_remove");
-  await expect(admin.getByRole("status")).toHaveText(AUDIT_MESSAGES.empty);
+  await expect(admin.getByRole("status")).toHaveText(AUDIT_MESSAGES.no_match);
   await expect(items).toHaveCount(0);
+
+  // A group with the name of the application.
+  await createGroup(admin, "test-wiki");
+  await admin.goto(`${ORIGIN}/audit`);
+  await expect(item(AUDIT_LABELS.group_create, "Group: test-wiki")).toHaveCount(1);
+  const total = await items.count();
+
+  const subject = admin.getByLabel("Person, group or application");
+  await expect(subject).toBeEnabled();
+  await expect(subject.locator("option")).toContainText(["All", `${ADMIN} (person)`]);
+
+  /** By keyboard: the closed select finds an option by the text typed. */
+  async function pick(select: Locator, label: string) {
+    await select.focus();
+    // The browser forgets what was typed after a second.
+    await admin.waitForTimeout(1100);
+    await select.pressSequentially(label);
+    await expect(select.locator("option:checked")).toHaveText(label);
+    await expect(select).toBeFocused();
+  }
+  /** Events are shown, and each of them has the line. */
+  async function onlyWith(line: string | RegExp) {
+    const has = admin.getByText(line, { exact: true });
+    await expect(items.filter({ has })).not.toHaveCount(0);
+    await expect(items.filter({ hasNot: has })).toHaveCount(0);
+    await expect(admin.getByRole("status")).toContainText("shown");
+  }
+
+  // A person, as the one who acted and as the one affected.
+  await pick(subject, `${MEMBER} (person)`);
+  await onlyWith(new RegExp(`^(By|User): ${MEMBER}$`));
+  await expect(item(AUDIT_LABELS.sign_in, `By: ${MEMBER}`)).not.toHaveCount(0);
+  await expect(item(AUDIT_LABELS.account_create, `User: ${MEMBER}`)).toHaveCount(1);
+  await pick(filter, AUDIT_LABELS.account_create);
+  await expect(items).toHaveCount(1);
+  await expect(item(AUDIT_LABELS.account_create, `User: ${MEMBER}`)).toHaveCount(1);
+  await pick(filter, AUDIT_LABELS.sign_in);
+  await onlyWith(`By: ${MEMBER}`);
+  await pick(filter, "All events");
+
+  await pick(subject, "test-readers (group)");
+  await onlyWith("Group: test-readers");
+  await pick(filter, AUDIT_LABELS.group_member_add);
+  await expect(items).toHaveCount(1);
+  await onlyWith("Group: test-readers");
+  await pick(filter, "All events");
+
+  await pick(subject, "test-wiki (application)");
+  await onlyWith("Application: test-wiki");
+  await expect(item(AUDIT_LABELS.group_create, "Group: test-wiki")).toHaveCount(0);
+  await pick(filter, AUDIT_LABELS.application_register);
+  await expect(items).toHaveCount(1);
+  await onlyWith("Application: test-wiki");
+  await pick(filter, "All events");
+
+  await pick(subject, "test-wiki (group)");
+  await onlyWith("Group: test-wiki");
+  await expect(items).toHaveCount(1);
+
+  await pick(subject, "All");
+  await expect(items).toHaveCount(total);
+
+  // The groups do not answer: events and the other two kinds are there all the same.
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  await admin.route(`${ORIGIN}/api/v1/groups`, async (route) => {
+    await gate;
+    await route.fulfill({ status: 503, json: { error: "unavailable" } });
+  });
+  await admin.reload();
+  await expect(items).toHaveCount(total);
+  await expect(subject).toBeDisabled();
+  release();
+  await expect(admin.locator("#subject-note")).toHaveText(subjectNote({ people: [], applications: [] }));
+  await expect(subject.locator("optgroup")).toHaveCount(2);
+  await expect(subject).toBeEnabled();
+  await expect(items).toHaveCount(total);
+  await admin.unroute(`${ORIGIN}/api/v1/groups`);
+
+  // The longest name stays inside the page, narrow and wide.
+  const long = "t".repeat(64);
+  await createGroup(admin, long);
+  await admin.goto(`${ORIGIN}/audit`);
+  await subject.selectOption({ label: `${long} (group)` });
+  await expect(items).toHaveCount(1);
+  for (const width of [360, 1280]) {
+    await admin.setViewportSize({ width, height: 780 });
+    // A text that does not wrap overflows its own box, not the box of another element.
+    const spilling = await admin
+      .locator(".filters, .filters .field, #events li, .parties span")
+      .evaluateAll((nodes) =>
+        nodes
+          .filter((node) => node.scrollWidth > node.clientWidth + 1 || node.getBoundingClientRect().right >
+            document.querySelector("main")!.getBoundingClientRect().right)
+          .map((node) => `${node.tagName}.${node.className}`),
+      );
+    expect(spilling, `at ${width}px`).toEqual([]);
+  }
+  await admin.reload();
 
   // Positive control first: an empty log would pass the leak scan.
   expect(logEvents().filter((e) => e.event === "http_request").length).toBeGreaterThan(0);
@@ -99,8 +198,10 @@ test("an administrator reviews and filters events that a member cannot read", as
     target_username: null,
     group_id: null,
     group_name: null,
+    group_deleted: false,
     application_id: null,
     application_name: null,
+    application_deleted: false,
     passkey_id: null,
     session_id: null,
   });

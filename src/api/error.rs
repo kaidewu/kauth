@@ -42,6 +42,8 @@ pub enum ApiError {
     LastPasskey,
     #[error("group_name_taken")]
     GroupNameTaken,
+    #[error("group_in_use")]
+    GroupInUse,
     #[error("application_name_taken")]
     ApplicationNameTaken,
     #[error("unavailable")]
@@ -74,6 +76,7 @@ impl ApiError {
             Self::PasskeyRejected => (StatusCode::FORBIDDEN, ErrorCode::PasskeyRejected),
             Self::LastPasskey => (StatusCode::CONFLICT, ErrorCode::LastPasskey),
             Self::GroupNameTaken => (StatusCode::CONFLICT, ErrorCode::GroupNameTaken),
+            Self::GroupInUse => (StatusCode::CONFLICT, ErrorCode::GroupInUse),
             Self::ApplicationNameTaken => (StatusCode::CONFLICT, ErrorCode::ApplicationNameTaken),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal),

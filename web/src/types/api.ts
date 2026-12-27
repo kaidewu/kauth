@@ -17,6 +17,7 @@ export const ERROR_CODES = [
   "last_passkey",
   "group_name_taken",
   "application_name_taken",
+  "group_in_use",
   "unavailable",
   "internal",
 ] as const;

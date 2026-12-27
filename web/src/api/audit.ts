@@ -8,10 +8,11 @@ export interface AuditApi {
 
 export function createAuditApi(fetcher: typeof fetch): AuditApi {
   return {
-    list: ({ before, operation }) => {
+    list: ({ before, operation, subject }) => {
       const query = new URLSearchParams();
       if (before !== undefined) query.set("before", String(before));
       if (operation !== undefined) query.set("operation", operation);
+      if (subject !== undefined) query.set(`${subject.kind}_id`, subject.id);
       const path = `/api/v1/audit-events${query.size ? `?${query}` : ""}`;
       return send(
         fetcher,

@@ -2,7 +2,7 @@ use uuid::Uuid;
 
 use crate::domain::{
     ActiveSession, Application, ApplicationName, ApplicationRejection, BrowserToken, Callbacks,
-    Group, TokenPurpose,
+    Group, SignOutAddresses, TokenPurpose,
 };
 use crate::storage::{Dependencies, DependencyError, SharedDependencies};
 
@@ -39,16 +39,13 @@ impl ApplicationService {
         actor: &ActiveSession,
         name: &ApplicationName,
         callbacks: &Callbacks,
+        sign_out_addresses: &SignOutAddresses,
     ) -> Result<(Application, BrowserToken), ApplicationError> {
         let dependencies = self.dependencies()?;
-        let secret = BrowserToken::generate().map_err(|_| {
-            tracing::error!(event = "application_secret_failed");
-            ApplicationError::Internal
-        })?;
-        let hash = secret.hash(TokenPurpose::ClientSecret);
+        let (secret, hash) = client_secret()?;
         let application = dependencies
             .postgres
-            .register_application(actor, name, callbacks, &hash)
+            .register_application(actor, name, callbacks, sign_out_addresses, &hash)
             .await
             .map_err(unavailable("postgres"))?
             .map_err(|rejection| denied(rejection, actor.account_id, None, None))?;
@@ -58,6 +55,75 @@ impl ApplicationService {
             application_id = %application.id
         );
         Ok((application, secret))
+    }
+
+    pub async fn edit(
+        &self,
+        actor: &ActiveSession,
+        application: Uuid,
+        name: &ApplicationName,
+        callbacks: &Callbacks,
+        sign_out_addresses: &SignOutAddresses,
+    ) -> Result<Application, ApplicationError> {
+        let edited = self
+            .dependencies()?
+            .postgres
+            .edit_application(actor, application, name, callbacks, sign_out_addresses)
+            .await
+            .map_err(unavailable("postgres"))?
+            .map_err(|r| denied(r, actor.account_id, Some(application), None))?;
+        if edited.name_changed || edited.callbacks_changed || edited.sign_out_addresses_changed {
+            tracing::info!(
+                event = "application_edited",
+                actor_id = %actor.account_id,
+                application_id = %application,
+                name_changed = edited.name_changed,
+                callbacks_changed = edited.callbacks_changed,
+                sign_out_addresses_changed = edited.sign_out_addresses_changed
+            );
+        }
+        Ok(edited.application)
+    }
+
+    /// The new secret is returned here only; storage gets its hash.
+    pub async fn renew_secret(
+        &self,
+        actor: &ActiveSession,
+        application: Uuid,
+    ) -> Result<(Application, BrowserToken), ApplicationError> {
+        let dependencies = self.dependencies()?;
+        let (secret, hash) = client_secret()?;
+        let renewed = dependencies
+            .postgres
+            .renew_application_secret(actor, application, &hash)
+            .await
+            .map_err(unavailable("postgres"))?
+            .map_err(|r| denied(r, actor.account_id, Some(application), None))?;
+        tracing::info!(
+            event = "application_secret_renewed",
+            actor_id = %actor.account_id,
+            application_id = %application
+        );
+        Ok((renewed, secret))
+    }
+
+    pub async fn delete(
+        &self,
+        actor: &ActiveSession,
+        application: Uuid,
+    ) -> Result<(), ApplicationError> {
+        self.dependencies()?
+            .postgres
+            .delete_application(actor, application)
+            .await
+            .map_err(unavailable("postgres"))?
+            .map_err(|r| denied(r, actor.account_id, Some(application), None))?;
+        tracing::info!(
+            event = "application_deleted",
+            actor_id = %actor.account_id,
+            application_id = %application
+        );
+        Ok(())
     }
 
     pub async fn groups(
@@ -129,6 +195,16 @@ impl ApplicationService {
             .get()
             .ok_or_else(|| unavailable("startup")(DependencyError::Other))
     }
+}
+
+/// A new client secret and the hash that is stored.
+fn client_secret() -> Result<(BrowserToken, [u8; 32]), ApplicationError> {
+    let secret = BrowserToken::generate().map_err(|_| {
+        tracing::error!(event = "application_secret_failed");
+        ApplicationError::Internal
+    })?;
+    let hash = secret.hash(TokenPurpose::ClientSecret);
+    Ok((secret, hash))
 }
 
 fn denied(

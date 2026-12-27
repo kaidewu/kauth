@@ -6,6 +6,7 @@ import type {
   AccountSessionResponse,
 } from "./types/account";
 import type { ApiFailure, ApiResult } from "./types/api";
+import type { GroupResponse } from "./types/group";
 
 const FAILURES = [
   "username_taken",
@@ -35,6 +36,7 @@ const STALE: readonly string[] = [
 const CHANGES = [
   "renamed",
   "disabled",
+  "reactivated",
   "role_granted",
   "role_removed",
   "email_set",
@@ -72,6 +74,11 @@ export type ConsoleNotice =
 
 export type ConsoleState = { name: ConsoleNotice } | { name: "signed_in"; username: string };
 
+/** What the reactivation dialog knows about the account, read when it opens. */
+export type Reactivation =
+  | { state: "reading" | "unreadable" | "not_disabled" }
+  | { state: "ready"; account: AccountResponse; groups: GroupResponse[] };
+
 export type IssuedCode = AccountActivationResponse & { reissued: boolean };
 
 export interface SessionPanel {
@@ -95,6 +102,8 @@ export interface ConsoleDependencies {
     openEmail(account: AccountResponse): void;
     showEmailMessage(message?: EmailMessage): void;
     emailOpen(): boolean;
+    openReactivation(account: AccountResponse): void;
+    showReactivation(shown: Reactivation): void;
   };
 }
 
@@ -111,6 +120,13 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
   let opened: AccountResponse | undefined;
   // Sessions read for a panel that was closed meanwhile are dropped.
   let look = 0;
+  // Reads for an earlier or closed reactivation dialog are dropped.
+  let asking = 0;
+
+  function closeDialogs(): void {
+    asking += 1;
+    view.closeDialogs();
+  }
 
   function closePanel(): void {
     look += 1;
@@ -171,7 +187,7 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
     if (busy) return;
     busy = true;
     const turn = visit;
-    view.closeDialogs();
+    closeDialogs();
     closePanel();
     view.show({ name: "working" });
     const outcome = await drawSessions(account, turn);
@@ -225,7 +241,7 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
   async function load(): Promise<void> {
     const turn = visit;
     busy = true;
-    view.closeDialogs();
+    closeDialogs();
     closePanel();
     view.showCode();
     view.showAccounts();
@@ -257,7 +273,7 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
     if (busy) return;
     busy = true;
     const turn = visit;
-    view.closeDialogs();
+    closeDialogs();
     closePanel();
     view.showCode();
     view.show({ name: "working" });
@@ -271,8 +287,10 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
     else {
       if (refused(answer.error)) return navigate("/");
       const unknown = done === "recovered" ? "recovery_unknown" : "no_answer";
+      // A 503 can follow a saved reactivation, so the list is read again.
+      const maybeSaved = done === "reactivated" && answer.error === "unavailable";
       notice =
-        FAILURES.find((failure) => failure === answer.error) ??
+        (maybeSaved ? undefined : FAILURES.find((failure) => failure === answer.error)) ??
         (change ? "outcome_unknown" : unknown);
     }
 
@@ -336,6 +354,26 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
     await act("email_set", async () => answer);
   }
 
+  /** Reads what the account gets back. Nothing is busy, so that the opener keeps the focus. */
+  async function askReactivation(account: AccountResponse): Promise<void> {
+    if (busy) return;
+    const ask = ++asking;
+    view.openReactivation(account);
+    const [groups, listed] = await Promise.all([accounts.groups(account.id), accounts.list()]);
+    if (ask !== asking) return;
+    if ((!groups.ok && refused(groups.error)) || (!listed.ok && refused(listed.error))) {
+      return navigate("/");
+    }
+    const current = listed.ok
+      ? listed.value.accounts.find(({ id }) => id === account.id)
+      : undefined;
+    if (!groups.ok || !current) view.showReactivation({ state: "unreadable" });
+    else if (current.status !== "disabled") view.showReactivation({ state: "not_disabled" });
+    else {
+      view.showReactivation({ state: "ready", account: current, groups: groups.value.groups });
+    }
+  }
+
   const issue = (
     done: "created" | "reissued" | "recovered",
     request: () => Promise<ApiResult<AccountActivationResponse>>,
@@ -351,6 +389,9 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
     previewSessions,
     revoke,
     setEmail,
+    askReactivation,
+    reactivate: (accountId: string) =>
+      act("reactivated", () => accounts.reactivate(accountId)),
     removeEmail: (accountId: string) =>
       act("email_removed", () => accounts.removeEmail(accountId)),
     // Not while a request runs: its answer would land on this other opening.
@@ -372,7 +413,7 @@ export function createConsoleFlow({ api, accounts, navigate, view }: ConsoleDepe
     recover: (accountId: string) => issue("recovered", () => accounts.recover(accountId)),
     hidden(): void {
       visit += 1;
-      view.closeDialogs();
+      closeDialogs();
       closePanel();
       view.showCode();
     },

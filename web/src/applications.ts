@@ -35,11 +35,16 @@ async function previewFirst(work: Promise<void>): Promise<void> {
   if (application) await flow.preview(application);
 }
 
-view.onRegister(async (name, callbacks) => {
-  const registered = await flow.register(name, callbacks);
+view.onRegister(async (name, callbacks, signOutAddresses) => {
+  const registered = await flow.register(name, callbacks, signOutAddresses);
   if (registered) await flow.preview(registered);
 });
 view.onOpen((application) => void flow.open(application));
+view.onEdit(
+  (name, callbacks, signOutAddresses) => void flow.edit(name, callbacks, signOutAddresses),
+);
+view.onRenew(() => void flow.renewSecret());
+view.onDelete(() => void flow.remove());
 view.onAllow((groupId) => void flow.allowGroup(groupId));
 view.onRemove((groupId) => void flow.removeGroup(groupId));
 window.addEventListener("pagehide", () => flow.hidden());

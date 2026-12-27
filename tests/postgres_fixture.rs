@@ -28,7 +28,7 @@ async fn fresh_database_migrates_once() {
     let store = database.store().await;
     store.ping().await.expect("ping");
     store.migrate().await.expect("migrate");
-    assert_eq!(store.applied_migrations().await.expect("count"), 18);
+    assert_eq!(store.applied_migrations().await.expect("count"), 24);
     store.instance_id().await.expect("instance row");
     let mut raw = database.raw().await;
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM kauth_instance")
@@ -56,7 +56,7 @@ async fn restart_keeps_instance_id_and_applies_nothing() {
         second.instance_id().await.expect("instance id"),
         instance_id
     );
-    assert_eq!(second.applied_migrations().await.expect("count"), 18);
+    assert_eq!(second.applied_migrations().await.expect("count"), 24);
     drop(second);
     database.drop_database().await;
 }

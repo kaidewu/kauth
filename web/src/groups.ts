@@ -42,6 +42,8 @@ view.onCreate(async (name) => {
 view.onOpen((group) => void flow.open(group));
 view.onAdd((accountId) => void flow.addMember(accountId));
 view.onRemove((accountId) => void flow.removeMember(accountId));
+view.onRename((name) => void flow.rename(name));
+view.onDelete(() => void flow.remove());
 window.addEventListener("pagehide", () => flow.hidden());
 window.addEventListener("pageshow", (event) => {
   if (event.persisted) void previewFirst(flow.restored(true));

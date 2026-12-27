@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import type { AccountResponse } from "../src/types/account";
+import { createConsoleView, reactivationText } from "../src/views/console";
 
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(path, import.meta.url)), "utf8");
@@ -25,7 +27,7 @@ describe("console page", () => {
 
   it("has sign-out and a create form that only scripting can enable", () => {
     expect(html).toContain('<button id="sign-out" class="link" type="button" disabled>');
-    expect(html.match(/<form/g)).toHaveLength(7);
+    expect(html.match(/<form/g)).toHaveLength(8);
     expect(html).toContain('<fieldset id="actions" disabled>');
     expect(html.match(/<input/g)).toHaveLength(3);
     expect(html.match(/<input[^>]*autocomplete="off"/g)).toHaveLength(3);
@@ -39,8 +41,9 @@ describe("console page", () => {
     ]);
   });
 
-  it("has seven named dialogs, the destructive ones with safe initial focus", () => {
-    expect(html.match(/<dialog[^>]*aria-labelledby=/g)).toHaveLength(7);
+  it("has eight named dialogs, the destructive ones with safe initial focus", () => {
+    expect(html.match(/<dialog[^>]*aria-labelledby=/g)).toHaveLength(8);
+    expect(html).toContain('<button id="reactivate-cancel" type="button" autofocus>Cancel</button>');
     expect(html).toContain('<button id="grant-cancel" type="button" autofocus>Cancel</button>');
     expect(html).toContain('<button id="revoke-cancel" type="button" autofocus>Cancel</button>');
     expect(html).toContain('<button id="recover-cancel" type="button" autofocus>');
@@ -50,6 +53,92 @@ describe("console page", () => {
     const [create, ...others] = html.match(/<dialog[\s\S]*?<\/dialog>/g) ?? [];
     expect(create).toContain('<label for="new-username">Username</label>');
     for (const dialog of others) expect(dialog).not.toMatch(/username/i);
+  });
+
+  it("says what a reactivation brings back, outside the fieldset", () => {
+    const text = html.replace(/\s+/g, " ");
+    expect(text).toContain(
+      "It returns with its passkeys, groups, email and role. Without a passkey it returns as pending and needs a new code. Its old sessions stay ended. If a device was lost, use Recover right after.",
+    );
+    expect(text).toContain("all its sessions end. You can reactivate it later.");
+    expect(text).toContain('aria-describedby="reactivate-note reactivate-found"');
+    expect(html).toContain('<p id="reactivate-found" aria-live="polite"></p>');
+    expect(html).toMatch(/<button id="reactivate-submit" class="primary" type="submit" hidden>/);
+    expect(html.indexOf('id="reactivate-dialog"')).toBeGreaterThan(html.indexOf("</fieldset>"));
+  });
+
+  it("offers and sends a reactivation only when the reads allow it", () => {
+    const elements = new Map<string, ReturnType<typeof element>>();
+    const element = () => {
+      const listeners: Record<string, (event: object) => void> = {};
+      return {
+        textContent: "",
+        hidden: false,
+        showModal: vi.fn(),
+        close: vi.fn(),
+        listeners,
+        addEventListener: (type: string, listener: (event: object) => void) => {
+          listeners[type] = listener;
+        },
+      };
+    };
+    const byId = (id: string) => {
+      if (!elements.has(id)) elements.set(id, element());
+      return elements.get(id)!;
+    };
+    const view = createConsoleView({ getElementById: byId } as unknown as Document);
+    const reactivate = vi.fn();
+    view.onReactivate(reactivate);
+    const submit = () =>
+      byId("reactivate-account").listeners.submit!({ preventDefault: () => {} });
+    const account: AccountResponse = {
+      id: "test-id",
+      username: "test-member",
+      email: null,
+      status: "disabled",
+      is_administrator: false,
+    };
+    const ready = { state: "ready", account, groups: [] } as const;
+
+    for (const state of ["unreadable", "not_disabled", "reading"] as const) {
+      view.openReactivation(account);
+      view.showReactivation({ ...ready, groups: [] });
+      view.showReactivation({ state });
+      expect(byId("reactivate-submit").hidden).toBe(true);
+      expect(byId("reactivate-found").textContent).toBe(reactivationText({ state }));
+      submit();
+    }
+    view.showReactivation({ ...ready, groups: [] });
+    view.openReactivation(account);
+    expect(byId("reactivate-submit").hidden).toBe(true);
+    submit();
+    expect(reactivate).not.toHaveBeenCalled();
+
+    view.showReactivation({ ...ready, groups: [] });
+    expect(byId("reactivate-submit").hidden).toBe(false);
+    submit();
+    expect(reactivate).toHaveBeenCalledExactlyOnceWith(account.id);
+  });
+
+  it("says the role and the groups of the account", () => {
+    const account: AccountResponse = {
+      id: "test-id",
+      username: "test-member",
+      email: null,
+      status: "disabled",
+      is_administrator: false,
+    };
+    const groups = ["test-family", "test-readers"].map((name) => ({ id: name, name }));
+    expect(reactivationText({ state: "ready", account, groups })).toBe(
+      "It is not an administrator. Groups: test-family and test-readers.",
+    );
+    expect(
+      reactivationText({
+        state: "ready",
+        account: { ...account, is_administrator: true },
+        groups: [],
+      }),
+    ).toBe("It is an administrator. It is in no groups.");
   });
 
   it("shows the email errors next to the field, which the server alone checks", () => {

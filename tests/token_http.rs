@@ -5,8 +5,9 @@ use axum::body::Body;
 use axum::http::{Method, Request, Response, StatusCode, header};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use common::contract::{Call, read};
 use common::http::{ORIGIN, assert_not_in_audit_api, redis_store, redis_url, router, text};
-use common::{TestDatabase, captured_log, count, execute};
+use common::{TestDatabase, captured_log, count, execute, wait_for_lock_wait};
 use kauth::domain::{
     ActiveSession, ApplicationName, AuthorizationDecision, AuthorizationRequest, BrowserToken,
     Callbacks, Email, GroupName, Scopes, TokenPurpose,
@@ -87,7 +88,7 @@ impl Fixture {
         let secret = BrowserToken::generate().expect("secret");
         let hash = secret.hash(TokenPurpose::ClientSecret);
         let registered = store
-            .register_application(&acting, &name, &callbacks, &hash)
+            .register_application(&acting, &name, &callbacks, &Default::default(), &hash)
             .await;
         let application = registered.expect("register").expect("accepted").id;
         let added = store
@@ -854,6 +855,29 @@ async fn offline_access_gives_a_refresh_token_that_renews() {
 
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn the_tokens_after_a_group_rename_carry_the_new_name() {
+    let mut fixture = Fixture::new().await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let scope = "openid groups offline_access";
+    let (token, claims) = fixture.refresh_token(&session, scope).await;
+    assert_eq!(claims["groups"], json!(["test-group"]));
+
+    let name = GroupName::parse("test-renamed").expect("synthetic group name");
+    let renamed = fixture
+        .store
+        .rename_group(&fixture.acting, fixture.group, &name)
+        .await;
+    assert!(matches!(renamed, Ok(Ok((_, true)))), "{renamed:?}");
+
+    let (_, claims) = fixture.exchanged(&renewal(&token)).await;
+    assert_eq!(claims["groups"], json!(["test-renamed"]));
+    let (_, claims) = fixture.refresh_token(&session, scope).await;
+    assert_eq!(claims["groups"], json!(["test-renamed"]));
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
 async fn a_renewal_reads_scope_and_parameters_as_the_table_says() {
     let mut fixture = Fixture::new().await;
     let session = open_session(&mut fixture.raw, MEMBER).await;
@@ -945,7 +969,13 @@ async fn a_renewal_needs_the_client_that_got_the_token() {
     let hash = secret.hash(TokenPurpose::ClientSecret);
     let registered = fixture
         .store
-        .register_application(&fixture.acting, &name, &callbacks, &hash)
+        .register_application(
+            &fixture.acting,
+            &name,
+            &callbacks,
+            &Default::default(),
+            &hash,
+        )
         .await;
     let other = registered.expect("register").expect("accepted").id;
     let id = fixture.application.to_string();
@@ -983,6 +1013,163 @@ async fn a_renewal_needs_the_client_that_got_the_token() {
     let headers = [(header::CONTENT_TYPE, FORM)];
     issued(fixture.send(&headers, &posted).await).await;
     fixture.drop_database().await;
+}
+
+/// Through the router, so that the log lines of the service are checked.
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn an_edit_and_a_renewal_of_the_secret_apply_to_the_next_token_request() {
+    let mut fixture = Fixture::new().await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let (refresh, _) = fixture
+        .refresh_token(&session, "openid offline_access")
+        .await;
+    let admin = open_session(&mut fixture.raw, ADMIN).await;
+    let cookie = format!("__Host-kauth_session={}", admin.expose());
+    let id = fixture.application.to_string();
+    let uri = format!("/api/v1/applications/{id}");
+    let added = "https://app-edited.kauth.test/cb";
+    // Callbacks only, the same again, then the name only.
+    for name in ["test-wiki", "test-wiki", "test-edited"] {
+        let edit = Call::new(Method::PUT, "", uri.clone(), &cookie).body(
+            &json!({ "name": name, "callbacks": [CALLBACK, added], "sign_out_addresses": [] })
+                .to_string(),
+        );
+        assert_eq!(edit.send(&fixture.router).await.status(), StatusCode::OK);
+    }
+    let renew = Call::new(Method::POST, "", format!("{uri}/secret"), &cookie);
+    let (status, renewed) = read(renew.send(&fixture.router).await).await;
+    assert_eq!(status, StatusCode::OK);
+    let secret = renewed["client_secret"].as_str().expect("secret");
+    let old = fixture.secret.clone();
+
+    let posted = |request: &str, secret: &str| {
+        let credentials = form(&[("client_id", &id), ("client_secret", secret)]);
+        format!("{request}&{credentials}")
+    };
+    let headers = [(header::CONTENT_TYPE, FORM)];
+    let code = fixture.code_for(&session, None, "openid").await;
+    for request in [body(&code, "", ""), renewal(&refresh)] {
+        assert_error(fixture.post(&request).await, "invalid_client").await;
+        let response = fixture.send(&headers, &posted(&request, &old)).await;
+        assert_error(response, "invalid_client").await;
+    }
+    fixture.secret = secret.to_owned();
+    issued(fixture.post(&body(&code, "", "")).await).await;
+    issued(fixture.post(&renewal(&refresh)).await).await;
+    let code = fixture.code_for(&session, None, "openid").await;
+    for request in [body(&code, "", ""), renewal(&refresh)] {
+        issued(fixture.send(&headers, &posted(&request, secret)).await).await;
+    }
+
+    let log = captured_log().lock().expect("log lock").clone();
+    let log = String::from_utf8(log).expect("utf-8");
+    let lines = |event: &str| -> Vec<&str> {
+        let event = format!(r#""{event}""#);
+        log.lines()
+            .filter(|line| line.contains(&id) && line.contains(&event))
+            .collect()
+    };
+    let edited = lines("application_edited");
+    assert_eq!(edited.len(), 2, "{edited:?}");
+    for (line, name, callbacks) in [(edited[0], false, true), (edited[1], true, false)] {
+        assert!(
+            line.contains(&format!(r#""name_changed":{name}"#)),
+            "{line}"
+        );
+        let callbacks = format!(r#""callbacks_changed":{callbacks}"#);
+        assert!(line.contains(&callbacks), "{line}");
+    }
+    assert_eq!(lines("application_secret_renewed").len(), 1);
+    let audit = fixture.audit().await;
+    assert!(audit.contains("application_edit") && audit.contains("application_secret_renew"));
+    for (index, value) in [old.as_str(), secret, "app-edited", "test-edited"]
+        .into_iter()
+        .enumerate()
+    {
+        assert!(!log.contains(value), "log holds value {index}");
+        assert!(!audit.contains(value), "audit holds value {index}");
+    }
+    fixture.drop_database().await;
+}
+
+/// Neither the log nor the events hold a secret or an address.
+async fn assert_nothing_leaked(fixture: &mut Fixture, secrets: &[&str]) {
+    let log = captured_log().lock().expect("log lock").clone();
+    let log = String::from_utf8(log).expect("utf-8");
+    let audit = fixture.audit().await;
+    for (index, value) in secrets.iter().enumerate() {
+        assert!(!log.contains(value), "log holds value {index}");
+        assert!(!audit.contains(value), "audit holds value {index}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_deleted_application_is_an_unknown_client() {
+    let mut fixture = Fixture::new().await;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let (refresh, _) = fixture
+        .refresh_token(&session, "openid offline_access")
+        .await;
+    let code = fixture.code_for(&session, None, "openid").await;
+    let admin = open_session(&mut fixture.raw, ADMIN).await;
+    let cookie = format!("__Host-kauth_session={}", admin.expose());
+    let uri = format!("/api/v1/applications/{}", fixture.application);
+    let delete = Call::new(Method::DELETE, "", uri, &cookie);
+    let status = delete.send(&fixture.router).await.status();
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let events = fixture.audit_count().await;
+
+    for request in [body(&code, "", ""), renewal(&refresh)] {
+        assert_error(fixture.post(&request).await, "invalid_client").await;
+    }
+    assert_eq!(fixture.audit_count().await, events);
+    let secret = fixture.secret.clone();
+    let secrets = [secret.as_str(), &code, &refresh, "app-one.kauth.test"];
+    assert_nothing_leaked(&mut fixture, &secrets).await;
+    fixture.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_token_request_that_meets_a_delete_in_progress_is_an_unknown_client() {
+    for grant in ["authorization_code", "refresh_token"] {
+        let mut fixture = Fixture::new().await;
+        let session = open_session(&mut fixture.raw, MEMBER).await;
+        let (refresh, _) = fixture
+            .refresh_token(&session, "openid offline_access")
+            .await;
+        let code = fixture.code_for(&session, None, "openid").await;
+        let request = match grant {
+            "refresh_token" => renewal(&refresh),
+            _ => body(&code, "", ""),
+        };
+        let events = fixture.audit_count().await;
+        let mut holder = fixture.database.raw().await;
+        let mut watcher = fixture.database.raw().await;
+        execute(&mut holder, "BEGIN").await;
+        for statement in [
+            "DELETE FROM application_groups WHERE application_id = $1",
+            "DELETE FROM authorization_codes WHERE application_id = $1",
+            "DELETE FROM refresh_tokens WHERE application_id = $1",
+            "DELETE FROM applications WHERE id = $1",
+        ] {
+            let deleted = sqlx::query(statement).bind(fixture.application);
+            deleted.execute(&mut holder).await.expect("raw delete");
+        }
+        let (response, ()) = tokio::join!(fixture.post(&request), async {
+            wait_for_lock_wait(&mut watcher).await;
+            execute(&mut holder, "COMMIT").await;
+        });
+        assert_error(response, "invalid_client").await;
+        assert_eq!(fixture.audit_count().await, events, "{grant}");
+        let secret = fixture.secret.clone();
+        let secrets = [secret.as_str(), &code, &refresh, "app-one.kauth.test"];
+        assert_nothing_leaked(&mut fixture, &secrets).await;
+        drop((holder, watcher));
+        fixture.drop_database().await;
+    }
 }
 
 /// A valid body with one parameter replaced, or removed by an empty value.

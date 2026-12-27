@@ -164,7 +164,7 @@ pub async fn account_audit_rows(conn: &mut PgConnection) -> Vec<ActorAuditRow> {
         "SELECT operation, outcome, actor_kind, actor_account_id, target_account_id, reason \
          FROM audit_events WHERE operation IN ('account_create', 'enrollment_code_issue', \
          'account_rename', 'account_disable', 'account_recover', 'administrator_grant', \
-         'administrator_revoke', 'account_email_change') ORDER BY id",
+         'administrator_revoke', 'account_email_change', 'account_reactivate') ORDER BY id",
     )
     .fetch_all(conn)
     .await
@@ -245,7 +245,8 @@ pub async fn application_audit_rows(conn: &mut PgConnection) -> Vec<ApplicationA
     sqlx::query_as(
         "SELECT operation, outcome, actor_kind, actor_account_id, target_account_id, \
          application_id, reason FROM audit_events \
-         WHERE operation = 'application_register' ORDER BY id",
+         WHERE operation IN ('application_register', 'application_edit', \
+         'application_secret_renew', 'application_delete') ORDER BY id",
     )
     .fetch_all(conn)
     .await

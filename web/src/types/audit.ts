@@ -23,7 +23,13 @@ export type AuditOperation =
   | "administrator_grant"
   | "administrator_revoke"
   | "account_email_change"
-  | "token_renewal";
+  | "token_renewal"
+  | "group_rename"
+  | "group_delete"
+  | "application_edit"
+  | "application_secret_renew"
+  | "application_delete"
+  | "account_reactivate";
 
 export interface AuditEventResponse {
   id: number;
@@ -38,8 +44,10 @@ export interface AuditEventResponse {
   target_username: string | null;
   group_id: string | null;
   group_name: string | null;
+  group_deleted: boolean;
   application_id: string | null;
   application_name: string | null;
+  application_deleted: boolean;
   passkey_id: string | null;
   session_id: string | null;
 }
@@ -49,7 +57,15 @@ export interface AuditEventListResponse {
   next_before: number | null;
 }
 
+export type AuditSubjectKind = "account" | "group" | "application";
+
+export interface AuditSubject {
+  kind: AuditSubjectKind;
+  id: string;
+}
+
 export interface AuditQuery {
   before?: number;
   operation?: AuditOperation;
+  subject?: AuditSubject;
 }

@@ -17,10 +17,11 @@ async function authorizationUrl(
   config: client.Configuration,
   flaw: string | null,
   { state, nonce, verifier }: Attempt,
+  scope: string,
 ) {
   const url = client.buildAuthorizationUrl(config, {
     redirect_uri: flaw === "callback" ? `${CLIENT_ORIGIN}/other` : CALLBACK,
-    scope: "openid",
+    scope,
     state,
     nonce,
     code_challenge: await client.calculatePKCECodeChallenge(verifier),
@@ -40,7 +41,39 @@ const HOME = page(
     ` <a href="/login?flaw=pkce">Sign in without PKCE</a>`,
 );
 
-/** A client application: a page with links, `/login` and the callback. */
+const attribute = (value: string) => value.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
+
+/** The same request to Kauth as a link and as a form. */
+function leavePage(endSession: URL) {
+  const fields = [...endSession.searchParams]
+    .map(([name, value]) => `<input type="hidden" name="${name}" value="${attribute(value)}">`)
+    .join("");
+  return page(
+    `<a href="${attribute(endSession.href)}">Sign out by link</a>` +
+      `<form method="post" action="${endSession.origin}${endSession.pathname}">${fields}` +
+      `<button>Sign out by form</button></form>`,
+  );
+}
+
+/** A token request as the client's server makes it, straight to the service. */
+export async function tokenRequest(
+  port: string,
+  clientId: string,
+  secret: string,
+  parameters: Record<string, string>,
+) {
+  const response = await fetch(`http://127.0.0.1:${port}/oidc/token`, {
+    method: "POST",
+    headers: { authorization: `Basic ${Buffer.from(`${clientId}:${secret}`).toString("base64")}` },
+    body: new URLSearchParams(parameters),
+  });
+  const body = (await response.json()) as Partial<
+    Record<"id_token" | "refresh_token" | "error", string>
+  >;
+  return { status: response.status, ...body };
+}
+
+/** A client application: a page with links, `/login`, the callback and the way out. */
 export async function startClientSite(dir: string) {
   const { key, cert, spki } = makeCertificate(dir, CLIENT_HOST);
   const attempts: Attempt[] = [];
@@ -48,6 +81,8 @@ export async function startClientSite(dir: string) {
   /** Every other path that was asked for. */
   const others: string[] = [];
   let config: client.Configuration | undefined;
+  let scope = "openid";
+  let endSession: URL | undefined;
 
   const server = createServer({ key, cert }, async (request, response) => {
     const url = new URL(request.url!, CLIENT_ORIGIN);
@@ -64,8 +99,11 @@ export async function startClientSite(dir: string) {
         verifier: client.randomPKCECodeVerifier(),
       };
       attempts.push(attempt);
-      return redirect(await authorizationUrl(config!, url.searchParams.get("flaw"), attempt));
+      const flaw = url.searchParams.get("flaw");
+      return redirect(await authorizationUrl(config!, flaw, attempt, scope));
     }
+    if (url.pathname === "/leave") return html(leavePage(endSession!));
+    if (url.pathname === "/signed-out") return html(page("<h1>Signed out at the client</h1>"));
     if (url.pathname !== "/callback") {
       others.push(url.pathname);
       return response.writeHead(404).end();
@@ -82,8 +120,12 @@ export async function startClientSite(dir: string) {
     attempts,
     callbacks,
     others,
-    use(discovered: client.Configuration) {
+    use(discovered: client.Configuration, requested = "openid") {
       config = discovered;
+      scope = requested;
+    },
+    leaveWith(url: URL) {
+      endSession = url;
     },
   };
 }

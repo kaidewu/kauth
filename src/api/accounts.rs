@@ -17,7 +17,8 @@ use super::session::AdministratorSession;
 use crate::domain::{AccountRejection, ActiveSession, Email, PublicOrigin, Username};
 use crate::schemas::{
     AccountActivationResponse, AccountListResponse, AccountResponse, AccountSessionListResponse,
-    AccountSessionResponse, CreateAccountRequest, RenameAccountRequest, SetEmailRequest,
+    AccountSessionResponse, CreateAccountRequest, GroupListResponse, RenameAccountRequest,
+    SetEmailRequest,
 };
 use crate::services::{AccountError, AccountService, SessionService};
 
@@ -51,6 +52,8 @@ where
         )
         .route("/api/v1/accounts/{account_id}", patch(rename))
         .route("/api/v1/accounts/{account_id}/disable", post(disable))
+        .route("/api/v1/accounts/{account_id}/reactivate", post(reactivate))
+        .route("/api/v1/accounts/{account_id}/groups", get(list_groups))
         .route("/api/v1/accounts/{account_id}/recover", post(recover))
         .route(
             "/api/v1/accounts/{account_id}/administrator",
@@ -251,6 +254,37 @@ async fn change_email(
         .await
         .map_err(|_| ApiError::Internal)??;
     Ok((NO_STORE, Json(AccountResponse::from(account))))
+}
+
+async fn reactivate(
+    State(state): State<AccountsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (None, Ok(Path(target))) = (query, id) else {
+        return Err(ApiError::InvalidRequest);
+    };
+    // Spawned so a client disconnect cannot drop the denial audit write.
+    let change = async move { state.accounts.reactivate(&session, target).await };
+    let account = tokio::spawn(change.in_current_span())
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    Ok((NO_STORE, Json(AccountResponse::from(account))))
+}
+
+async fn list_groups(
+    State(state): State<AccountsState>,
+    AdministratorSession(session): AdministratorSession,
+    RawQuery(query): RawQuery,
+    id: Result<Path<Uuid>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    let (None, Ok(Path(target))) = (query, id) else {
+        return Err(ApiError::InvalidRequest);
+    };
+    let groups = state.accounts.groups(session.account_id, target).await?;
+    let groups = groups.into_iter().map(Into::into).collect();
+    Ok((NO_STORE, Json(GroupListResponse { groups })))
 }
 
 async fn list_sessions(

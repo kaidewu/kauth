@@ -85,7 +85,7 @@ fn credentials(headers: &HeaderMap, form: Option<&[u8]>) -> Option<ClientCredent
     }
 }
 
-fn is_form(headers: &HeaderMap) -> bool {
+pub(super) fn is_form(headers: &HeaderMap) -> bool {
     headers
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())

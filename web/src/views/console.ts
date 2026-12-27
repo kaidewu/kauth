@@ -1,4 +1,4 @@
-import type { ConsoleState, EmailMessage, IssuedCode } from "../console-flow";
+import type { ConsoleState, EmailMessage, IssuedCode, Reactivation } from "../console-flow";
 import type { AccountResponse } from "../types/account";
 import { markCurrent } from "./list";
 
@@ -23,6 +23,9 @@ export const CONSOLE_MESSAGES = {
   disabled: "Account disabled and its sessions ended.",
   disabled_stale:
     "Account disabled and its sessions ended. The list may be out of date. Reload the page.",
+  reactivated: "Account reactivated. If it is now pending, use New code.",
+  reactivated_stale:
+    "Account reactivated. If it is now pending, use New code. The list may be out of date. Reload the page.",
   cannot_disable_self: "You cannot disable your own account.",
   role_granted: "Administrator role given.",
   role_granted_stale:
@@ -73,6 +76,7 @@ const ROW_ACTIONS = {
   "new-code": "New code",
   rename: "Rename",
   "edit-email": "Edit email",
+  reactivate: "Reactivate",
   "make-admin": "Make administrator",
   "remove-admin": "Remove administrator",
   recover: "Recover",
@@ -88,9 +92,26 @@ export function rowActions(account: AccountResponse, signedInUsername: string): 
     if (account.status === "active") {
       actions.push(account.is_administrator ? "remove-admin" : "make-admin", "recover");
     }
-    if (account.status !== "disabled") actions.push("disable");
+    actions.push(account.status === "disabled" ? "reactivate" : "disable");
   }
   return actions;
+}
+
+export function reactivationText(shown: Reactivation): string {
+  switch (shown.state) {
+    case "reading":
+      return "Reading its groups.";
+    case "unreadable":
+      return "Its groups could not be read, so it cannot be reactivated now. Close this and try again.";
+    case "not_disabled":
+      return "This account is no longer disabled. Reload the page.";
+    case "ready": {
+      const role = shown.account.is_administrator ? "an" : "not an";
+      const names = new Intl.ListFormat("en").format(shown.groups.map(({ name }) => name));
+      const groups = names ? `Groups: ${names}.` : "It is in no groups.";
+      return `It is ${role} administrator. ${groups}`;
+    }
+  }
 }
 
 export function createConsoleView(root: Document) {
@@ -118,6 +139,11 @@ export function createConsoleView(root: Document) {
   const recoverDialog = element<HTMLDialogElement>("recover-dialog");
   const recoverForm = element<HTMLFormElement>("recover-account");
   const recoverUser = element("recover-user");
+  const reactivateDialog = element<HTMLDialogElement>("reactivate-dialog");
+  const reactivateForm = element<HTMLFormElement>("reactivate-account");
+  const reactivateUser = element("reactivate-user");
+  const reactivateFound = element("reactivate-found");
+  const reactivateSubmit = element<HTMLButtonElement>("reactivate-submit");
   const grantDialog = element<HTMLDialogElement>("grant-dialog");
   const grantForm = element<HTMLFormElement>("grant-administrator");
   const grantUser = element("grant-user");
@@ -141,6 +167,8 @@ export function createConsoleView(root: Document) {
   let targetId = "";
   let select: (account: AccountResponse) => void = () => {};
   let editEmail: (account: AccountResponse) => void = () => {};
+  let askReactivation: (account: AccountResponse) => void = () => {};
+  let reactivatable = false;
   let recorded: (account?: AccountResponse) => void = () => {};
   let self = "";
   let selected: AccountResponse | undefined;
@@ -150,6 +178,7 @@ export function createConsoleView(root: Document) {
   element("rename-cancel").addEventListener("click", () => renameDialog.close());
   element("disable-cancel").addEventListener("click", () => disableDialog.close());
   element("recover-cancel").addEventListener("click", () => recoverDialog.close());
+  element("reactivate-cancel").addEventListener("click", () => reactivateDialog.close());
   element("grant-cancel").addEventListener("click", () => grantDialog.close());
   element("revoke-cancel").addEventListener("click", () => revokeDialog.close());
   element("email-cancel").addEventListener("click", () => emailDialog.close());
@@ -163,6 +192,12 @@ export function createConsoleView(root: Document) {
     } else emailInput.removeAttribute("aria-invalid");
   }
 
+  function showReactivation(shown: Reactivation) {
+    reactivatable = shown.state === "ready";
+    reactivateSubmit.hidden = !reactivatable;
+    reactivateFound.textContent = reactivationText(shown);
+  }
+
   const open: Record<RowAction, (account: AccountResponse) => void> = {
     "new-code": (account) => reissue(account.id),
     rename: (account) => {
@@ -172,6 +207,7 @@ export function createConsoleView(root: Document) {
       renameDialog.showModal();
     },
     "edit-email": (account) => editEmail(account),
+    reactivate: (account) => askReactivation(account),
     "make-admin": (account) => {
       targetId = account.id;
       grantUser.textContent = account.username;
@@ -255,6 +291,7 @@ export function createConsoleView(root: Document) {
       createDialog.close();
       renameDialog.close();
       disableDialog.close();
+      reactivateDialog.close();
       recoverDialog.close();
       grantDialog.close();
       revokeDialog.close();
@@ -267,6 +304,22 @@ export function createConsoleView(root: Document) {
       emailRemove.hidden = account.email === null;
       showEmailMessage();
       emailDialog.showModal();
+    },
+    openReactivation(account: AccountResponse) {
+      targetId = account.id;
+      reactivateUser.textContent = account.username;
+      showReactivation({ state: "reading" });
+      reactivateDialog.showModal();
+    },
+    showReactivation,
+    onAskReactivation(handler: (account: AccountResponse) => void) {
+      askReactivation = handler;
+    },
+    onReactivate(handler: (accountId: string) => void) {
+      reactivateForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        if (reactivatable) handler(targetId);
+      });
     },
     showEmailMessage,
     emailOpen: () => emailDialog.open,

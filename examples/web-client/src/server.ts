@@ -37,7 +37,9 @@ function readSettings() {
   if (publicUrl.href !== `${publicUrl.origin}/`) invalid("PUBLIC_URL");
   const port = Number(setting("PORT"));
   if (!Number.isInteger(port) || port < 1 || port > 65535) invalid("PORT");
-  return { issuer, clientId, secret, callback: `${publicUrl.origin}/callback`, port };
+  const callback = `${publicUrl.origin}/callback`;
+  // `home` is also the sign-out address to register for this application.
+  return { issuer, clientId, secret, callback, home: publicUrl.href, port };
 }
 
 const settings = readSettings();
@@ -147,19 +149,23 @@ async function account(request: IncomingMessage, response: ServerResponse) {
     `<h1>Account</h1><dl><dt>Issuer</dt><dd id="issuer">${escapeHtml(session.iss)}</dd>` +
       `<dt>Subject</dt><dd id="subject">${escapeHtml(session.sub)}</dd></dl>` +
       '<form method="post" action="/logout"><button>Sign out of this application</button></form>' +
-      "<p>This does not sign you out of Kauth.</p>",
+      "<p>This does not sign you out of Kauth.</p>" +
+      '<form method="post" action="/logout/kauth"><button>Sign out of Kauth too</button></form>',
   );
 }
 
-function logout(request: IncomingMessage, response: ServerResponse) {
+/** `everywhere` sends the browser on to Kauth, which closes its session and returns it. */
+function logout(request: IncomingMessage, response: ServerResponse, everywhere: boolean) {
   // Not `Origin`: the pages send no referrer, so browsers send `Origin: null`.
   if (request.headers["sec-fetch-site"] !== "same-origin") {
     return send(response, 403, "<p>Request refused.</p>");
   }
+  // Read before the session goes. Without one, Kauth asks the person.
+  const idToken = sessions.get(cookie(request, SESSION_COOKIE))?.idToken;
   sessions.delete(cookie(request, SESSION_COOKIE));
   logins.delete(cookie(request, LOGIN_COOKIE));
   send(response, 303, "", {
-    location: "/",
+    location: everywhere ? kauth.endSession(idToken, settings.home).href : "/",
     "set-cookie": [setCookie(SESSION_COOKIE, "", 0), setCookie(LOGIN_COOKIE, "", 0)],
   });
 }
@@ -172,7 +178,10 @@ async function handle(request: IncomingMessage, response: ServerResponse) {
   if (route === "/login") return signInAtKauth(response);
   if (route === "/callback") return callback(request, response, search);
   if (route === "/account") return account(request, response);
-  if (request.method === "POST" && pathname === "/logout") return logout(request, response);
+  if (request.method === "POST" && pathname === "/logout") return logout(request, response, false);
+  if (request.method === "POST" && pathname === "/logout/kauth") {
+    return logout(request, response, true);
+  }
   send(response, 404, "<p>Not found.</p>");
 }
 

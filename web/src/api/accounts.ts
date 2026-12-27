@@ -9,6 +9,7 @@ import type {
   RenameAccountRequest,
   SetEmailRequest,
 } from "../types/account";
+import type { GroupListResponse } from "../types/group";
 
 export interface AccountsApi {
   list(): Promise<ApiResult<AccountListResponse>>;
@@ -16,6 +17,8 @@ export interface AccountsApi {
   reissue(accountId: string): Promise<ApiResult<AccountActivationResponse>>;
   rename(accountId: string, request: RenameAccountRequest): Promise<ApiResult<AccountResponse>>;
   disable(accountId: string): Promise<ApiResult<AccountResponse>>;
+  reactivate(accountId: string): Promise<ApiResult<AccountResponse>>;
+  groups(accountId: string): Promise<ApiResult<GroupListResponse>>;
   recover(accountId: string): Promise<ApiResult<AccountActivationResponse>>;
   grantAdministrator(accountId: string): Promise<ApiResult<AccountResponse>>;
   revokeAdministrator(accountId: string): Promise<ApiResult<AccountResponse>>;
@@ -43,6 +46,10 @@ export function createAccountsApi(fetcher: typeof fetch): AccountsApi {
       call({ method: "PATCH", path: path(accountId), body, expected: 200 }),
     disable: (accountId) =>
       call({ method: "POST", path: `${path(accountId)}/disable`, expected: 200 }),
+    reactivate: (accountId) =>
+      call({ method: "POST", path: `${path(accountId)}/reactivate`, expected: 200 }),
+    groups: (accountId) =>
+      call({ method: "GET", path: `${path(accountId)}/groups`, expected: 200 }),
     recover: (accountId) =>
       call({ method: "POST", path: `${path(accountId)}/recover`, expected: 200 }),
     grantAdministrator: (accountId) =>

@@ -85,7 +85,7 @@ impl Fixture {
         let name = ApplicationName::parse("test-wiki").expect("synthetic application name");
         let callbacks = Callbacks::parse(&[CALLBACK]).expect("synthetic callbacks");
         let registered = store
-            .register_application(&acting, &name, &callbacks, &[7; 32])
+            .register_application(&acting, &name, &callbacks, &Default::default(), &[7; 32])
             .await;
         let application = registered.expect("register").expect("accepted").id;
         let added = store
@@ -399,6 +399,43 @@ async fn a_request_waits_for_the_account_lock_and_sees_the_ended_session() {
     assert_eq!(fixture.codes().await, 0);
     drop(held);
     fixture.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_request_that_meets_a_delete_in_progress_finds_no_application() {
+    for disabled in [false, true] {
+        let mut fixture = Fixture::new().await;
+        let session = fixture.session(MEMBER).await;
+        if disabled {
+            let changed = fixture.store.disable_account(ADMIN, MEMBER).await;
+            assert!(changed.expect("disable").is_ok());
+        }
+        let mut held = fixture.database.raw().await;
+        let mut tx = held.begin().await.expect("begin");
+        for statement in [
+            "DELETE FROM application_groups WHERE application_id = $1",
+            "DELETE FROM applications WHERE id = $1",
+        ] {
+            sqlx::query(statement)
+                .bind(fixture.application)
+                .execute(&mut *tx)
+                .await
+                .expect("raw delete");
+        }
+        let (store, request) = (fixture.store.clone(), fixture.request());
+        let code = hash(TokenPurpose::AuthorizationCode);
+        let waiting =
+            tokio::spawn(async move { store.authorize(&session.token, &request, &code).await });
+        wait_for_lock_wait(&mut fixture.raw).await;
+        tx.commit().await.expect("commit");
+        let expected = denied(MEMBER, AccessDenial::UnknownApplication);
+        assert_eq!(waiting.await.expect("join"), expected, "{disabled}");
+        assert_eq!(fixture.codes().await, 0);
+        assert_eq!(decisions(&mut fixture.raw).await, []);
+        drop(held);
+        fixture.drop_database().await;
+    }
 }
 
 #[tokio::test]

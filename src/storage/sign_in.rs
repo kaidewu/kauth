@@ -125,7 +125,7 @@ impl PostgresStore {
             return Ok(Err(rejection));
         }
         if let Some(replaced) = replaced {
-            session::end_and_audit(&mut tx, replaced, Some(account_id)).await?;
+            session::end_and_audit(&mut tx, replaced, Some(account_id), None).await?;
         }
         let id: Uuid = sqlx::query_scalar(
             "INSERT INTO sso_sessions (account_id, token_hash, client) VALUES ($1, $2, $3) \

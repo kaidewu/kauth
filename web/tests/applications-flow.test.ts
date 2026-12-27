@@ -7,6 +7,7 @@ const application = {
   client_id: "a1",
   name: "wiki",
   callbacks: ["https://wiki.kauth.test/cb"],
+  sign_out_addresses: ["https://wiki.kauth.test"],
 };
 const registration = { application, client_secret: "invented-secret" };
 
@@ -37,6 +38,7 @@ function setup(...replies: Reply[]) {
     showGroups: vi.fn(),
     focusGroups: vi.fn(),
     resetForm: vi.fn(),
+    renameResult: vi.fn(),
   };
   const flow = createApplicationsFlow({
     api: createApplicationsApi(fetcher),
@@ -84,8 +86,18 @@ describe("applications flow", () => {
     const page = setup(registered, list);
     await page.flow.register("wiki", "  https://a.kauth.test/cb \r\n\n\thttps://b.kauth.test/cb\n");
     expect(page.bodies).toEqual([
-      { name: "wiki", callbacks: ["https://a.kauth.test/cb", "https://b.kauth.test/cb"] },
+      {
+        name: "wiki",
+        callbacks: ["https://a.kauth.test/cb", "https://b.kauth.test/cb"],
+        sign_out_addresses: [],
+      },
     ]);
+  });
+
+  it("splits the sign-out lines the same way at registration", async () => {
+    const page = setup(registered, list);
+    await page.flow.register("wiki", "https://a.kauth.test/cb", " https://a.kauth.test \n\n");
+    expect(page.bodies).toMatchObject([{ sign_out_addresses: ["https://a.kauth.test"] }]);
   });
 
   it("shows the secret before the list read answers", async () => {
@@ -327,5 +339,271 @@ describe("allowed groups panel", () => {
     await page.flow.preview(application);
     expect(page.panel()).toMatchObject({ application });
     expect(page.view.focusGroups).not.toHaveBeenCalled();
+  });
+});
+
+const EDIT = "PUT /api/v1/applications/a1";
+const RENEW = "POST /api/v1/applications/a1/secret";
+// The answer differs from what was typed, as a normalized name does.
+const saved = { ...application, name: "handbook" };
+const edited = () => Response.json(saved);
+const renewal = { application, client_secret: "invented-new-secret" };
+const renewed = () => Response.json(renewal);
+const other = {
+  client_id: "b2",
+  name: "docs",
+  callbacks: ["https://docs.kauth.test/cb"],
+  sign_out_addresses: [],
+};
+const out = refused(401, "unauthenticated");
+const forbidden = refused(403, "forbidden");
+const broken = refused(500, "internal");
+const save = (page: ReturnType<typeof setup>) =>
+  page.flow.edit("Handbook", " https://wiki.kauth.test/cb \n\n", " https://wiki.kauth.test\n");
+
+/** A secret of `a1` is shown and the panel of another application is open. */
+async function onAnother(...replies: Reply[]) {
+  const page = setup(registered, list, allowed, every, ...replies);
+  await page.register();
+  await page.flow.open(other);
+  page.requests.length = 0;
+  return page;
+}
+
+describe("edit", () => {
+  it("sends the form with its addresses, and draws the answer", async () => {
+    const page = await opened(true, edited, list, allowed, every);
+    page.bodies.length = 0;
+    await save(page);
+    expect(page.requests).toEqual([EDIT, GET, ...OPEN]);
+    expect(page.bodies).toEqual([
+      {
+        name: "Handbook",
+        callbacks: ["https://wiki.kauth.test/cb"],
+        sign_out_addresses: ["https://wiki.kauth.test"],
+      },
+    ]);
+    expect(page.view.renameResult).toHaveBeenCalledExactlyOnceWith("handbook");
+    expect(page.panel()).toMatchObject({ application: saved });
+    expect(page.result()).toEqual(registration);
+    expect(page.shown()).toEqual({ name: "edited", stale: false });
+  });
+
+  it("leaves the name of another application's secret alone", async () => {
+    const page = await onAnother(edited, list, allowed, every);
+    await save(page);
+    expect(page.view.renameResult).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [[down]],
+    [[out]],
+    [[list, gone, every]],
+    [[list, down, every]],
+    [[list, out, every]],
+  ])("closes the panel and keeps the secret when a read after saving fails: %#", async (reads) => {
+    const page = await opened(true, edited, ...reads);
+    await save(page);
+    expect(page.panel()).toBeUndefined();
+    expect(page.result()).toEqual(registration);
+    expect(page.navigate).not.toHaveBeenCalled();
+    expect(page.shown()).toEqual({ name: "edited", stale: true });
+  });
+
+  it.each([
+    [409, "application_name_taken"],
+    [400, "invalid_request"],
+  ])("keeps the panel and reads nothing on %i", async (status, error) => {
+    const page = await opened(false, refused(status, error));
+    await save(page);
+    expect(page.requests).toEqual([EDIT]);
+    expect(page.panel()).toBeDefined();
+    expect(page.shown()).toEqual({ name: error, stale: false });
+  });
+
+  it.each([down, broken, lost])("reads the list again when the outcome is unknown: %#", async (reply) => {
+    const page = await opened(true, reply, list);
+    await save(page);
+    expect(page.requests).toEqual([EDIT, GET]);
+    expect(page.panel()).toBeUndefined();
+    expect(page.result()).toEqual(registration);
+    expect(page.shown()).toEqual({ name: "change_unknown", stale: false });
+  });
+
+  it("reads the list again when the application is gone", async () => {
+    const page = await opened(false, gone, list);
+    await save(page);
+    expect(page.requests).toEqual([EDIT, GET]);
+    expect(page.shown()).toEqual({ name: "not_found", stale: false });
+  });
+
+  it.each([
+    [[out]],
+    [[forbidden]],
+    [[down, out]],
+  ])("is signed out, keeping a shown secret: %#", async (replies) => {
+    const without = await opened(false, ...replies);
+    await save(without);
+    expect(without.navigate).toHaveBeenCalledWith("/");
+    const withSecret = await opened(true, ...replies);
+    await save(withSecret);
+    expect(withSecret.navigate).not.toHaveBeenCalled();
+    expect(withSecret.result()).toEqual(registration);
+    expect(withSecret.shown()).toEqual({ name: "signed_out", stale: false });
+  });
+
+  it("sends one request for a double submit", async () => {
+    const page = await opened(false, edited, list, allowed, every);
+    await Promise.all([save(page), save(page)]);
+    expect(page.requests).toEqual([EDIT, GET, ...OPEN]);
+  });
+});
+
+describe("secret renewal", () => {
+  it("shows the new secret, reads nothing and keeps the panel", async () => {
+    const page = await opened(false, renewed);
+    await page.flow.renewSecret();
+    expect(page.requests).toEqual([RENEW]);
+    expect(page.result()).toEqual(renewal);
+    expect(page.panel()).toBeDefined();
+    expect(page.shown()).toEqual({ name: "secret_renewed", stale: false });
+    // The renewed secret now counts as shown: a refusal must not destroy it.
+    page.replies.push(out);
+    await page.flow.renewSecret();
+    expect(page.navigate).not.toHaveBeenCalled();
+    expect(page.shown()).toEqual({ name: "signed_out", stale: false });
+  });
+
+  it.each([down, broken, lost])("cannot tell whether the old secret works: %#", async (reply) => {
+    const page = await opened(true, reply);
+    await page.flow.renewSecret();
+    expect(page.requests).toEqual([RENEW]);
+    expect(page.panel()).toBeDefined();
+    expect(page.result()).toBeUndefined();
+    expect(page.shown()).toEqual({ name: "secret_unknown", stale: false });
+  });
+
+  it.each([down, lost])("keeps the secret of another application: %#", async (reply) => {
+    const page = await onAnother(reply);
+    await page.flow.renewSecret();
+    expect(page.result()).toEqual(registration);
+    expect(page.shown()).toEqual({ name: "secret_unknown", stale: false });
+  });
+
+  it.each([
+    [[down, list]],
+    [[gone, list]],
+    [[out]],
+    [[forbidden]],
+  ])("an edit of another application never removes a secret: %#", async (replies) => {
+    const page = await onAnother(...replies);
+    await save(page);
+    expect(page.result()).toEqual(registration);
+  });
+
+  it.each([
+    [[gone, list], "not_found"],
+    [[out], "signed_out"],
+    [[forbidden], "signed_out"],
+  ])("handles a refused renewal as any change: %#", async (replies, name) => {
+    const page = await opened(true, ...replies);
+    await page.flow.renewSecret();
+    expect(page.result()).toEqual(registration);
+    expect(page.panel()).toBeUndefined();
+    expect(page.shown()).toEqual({ name, stale: false });
+  });
+
+  it("sends one request for a double submit", async () => {
+    const page = await opened(false, renewed);
+    await Promise.all([page.flow.renewSecret(), page.flow.renewSecret()]);
+    expect(page.requests).toEqual([RENEW]);
+  });
+
+  it("says after a restore that a hidden renewal has no answer", async () => {
+    const page = await opened(false, renewed);
+    const renewing = page.flow.renewSecret();
+    page.flow.hidden();
+    await renewing;
+    expect(page.view.showResult).not.toHaveBeenCalledWith(renewal);
+    page.replies.push(down);
+    await page.flow.restored(true);
+    expect(page.shown()).toEqual({ name: "list_failed" });
+    page.replies.push(list);
+    await page.flow.restored(true);
+    expect(page.shown()).toEqual({ name: "secret_unknown" });
+    page.replies.push(list);
+    await page.flow.restored(true);
+    expect(page.shown()).toEqual({ name: "ready" });
+  });
+
+  it("says nothing after a restore when the renewal was answered", async () => {
+    const page = await opened(false, renewed, list);
+    await page.flow.renewSecret();
+    page.flow.hidden();
+    await page.flow.restored(true);
+    expect(page.shown()).toEqual({ name: "ready" });
+  });
+});
+
+describe("delete", () => {
+  const REMOVE = "DELETE /api/v1/applications/a1";
+
+  it.each([
+    [done, "deleted"],
+    [gone, "not_found"],
+  ])("closes the panel, drops the own secret and reads the list: %#", async (reply, name) => {
+    const page = await opened(true, reply, list);
+    await page.flow.remove();
+    expect(page.requests).toEqual([REMOVE, GET]);
+    expect(page.panel()).toBeUndefined();
+    expect(page.result()).toBeUndefined();
+    expect(page.shown()).toEqual({ name, stale: false });
+  });
+
+  it.each([done, gone])("keeps the secret of another application: %#", async (reply) => {
+    const page = await onAnother(reply, list);
+    await page.flow.remove();
+    expect(page.requests).toEqual(["DELETE /api/v1/applications/b2", GET]);
+    expect(page.result()).toEqual(registration);
+  });
+
+  it.each([out, forbidden, down, lost])(
+    "stays, stale, when the list read after deleting fails: %#",
+    async (reply) => {
+      const page = await opened(false, done, reply);
+      await page.flow.remove();
+      expect(page.navigate).not.toHaveBeenCalled();
+      expect(page.shown()).toEqual({ name: "deleted", stale: true });
+    },
+  );
+
+  it.each([out, forbidden])("is signed out, keeping a shown secret: %#", async (reply) => {
+    const without = await opened(false, reply);
+    await without.flow.remove();
+    expect(without.navigate).toHaveBeenCalledWith("/");
+    const withSecret = await opened(true, reply);
+    await withSecret.flow.remove();
+    expect(withSecret.navigate).not.toHaveBeenCalled();
+    expect(withSecret.result()).toEqual(registration);
+    expect(withSecret.shown()).toEqual({ name: "signed_out", stale: false });
+  });
+
+  it.each([down, broken, lost])(
+    "reads the list again and keeps the secret when the outcome is unknown: %#",
+    async (reply) => {
+      const page = await opened(true, reply, list);
+      await page.flow.remove();
+      expect(page.requests).toEqual([REMOVE, GET]);
+      expect(page.panel()).toBeUndefined();
+      expect(page.result()).toEqual(registration);
+      expect(page.shown()).toEqual({ name: "change_unknown", stale: false });
+    },
+  );
+
+  it("sends one request for a double submit, and none without a panel", async () => {
+    const page = await opened(false, done, list);
+    await Promise.all([page.flow.remove(), page.flow.remove()]);
+    await page.flow.remove();
+    expect(page.requests).toEqual([REMOVE, GET]);
   });
 });

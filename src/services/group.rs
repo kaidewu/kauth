@@ -1,6 +1,6 @@
 use uuid::Uuid;
 
-use crate::domain::{Account, ActiveSession, Group, GroupName, GroupRejection};
+use crate::domain::{Account, ActiveSession, Application, Group, GroupName, GroupRejection};
 use crate::storage::{Dependencies, DependencyError, SharedDependencies};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -51,6 +51,49 @@ impl GroupService {
             .map_err(|rejection| denied(rejection, actor.account_id, None, None))?;
         tracing::info!(event = "group_created", actor_id = %actor.account_id, group_id = %group.id);
         Ok(group)
+    }
+
+    pub async fn rename(
+        &self,
+        actor: &ActiveSession,
+        group: Uuid,
+        name: &GroupName,
+    ) -> Result<Group, GroupError> {
+        let (renamed, changed) = self
+            .dependencies()?
+            .postgres
+            .rename_group(actor, group, name)
+            .await
+            .map_err(unavailable("postgres"))?
+            .map_err(|r| denied(r, actor.account_id, Some(group), None))?;
+        if changed {
+            tracing::info!(event = "group_renamed", actor_id = %actor.account_id, group_id = %group);
+        }
+        Ok(renamed)
+    }
+
+    pub async fn delete(&self, actor: &ActiveSession, group: Uuid) -> Result<(), GroupError> {
+        self.dependencies()?
+            .postgres
+            .delete_group(actor, group)
+            .await
+            .map_err(unavailable("postgres"))?
+            .map_err(|r| denied(r, actor.account_id, Some(group), None))?;
+        tracing::info!(event = "group_deleted", actor_id = %actor.account_id, group_id = %group);
+        Ok(())
+    }
+
+    pub async fn applications(
+        &self,
+        actor: Uuid,
+        group: Uuid,
+    ) -> Result<Vec<Application>, GroupError> {
+        self.dependencies()?
+            .postgres
+            .group_applications(group)
+            .await
+            .map_err(unavailable("postgres"))?
+            .ok_or_else(|| denied(GroupRejection::UnknownGroup, actor, Some(group), None))
     }
 
     pub async fn add_member(

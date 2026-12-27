@@ -7,12 +7,12 @@ use common::attestation::register;
 use common::http::{ORIGIN, RP_ID};
 use common::{
     ActorAuditRow, RevokeAuditRow, TestDatabase, count, execute, revoke_audit_rows,
-    session_audit_rows,
+    session_audit_rows, wait_for_lock_wait,
 };
 use kauth::domain::{
-    AccountRejection, ActiveSession, BrowserToken, ClientLabel, PublicOrigin,
-    SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS, SignInRejection, TokenPurpose, Username,
-    relying_party,
+    AccountRejection, ActiveSession, BrowserToken, ClientLabel, IdTokenHint, PublicOrigin,
+    SESSION_ABSOLUTE_SECS, SESSION_IDLE_SECS, SignInRejection, SignOutAddress, SignOutClaim,
+    SignOutDecision, TokenPurpose, Username, relying_party,
 };
 use kauth::storage::{BootstrapOutcome, PostgresStore};
 use sqlx::PgConnection;
@@ -514,7 +514,7 @@ async fn sessions_migration_keeps_existing_audit_rows() {
     .await;
     let store = database.store().await;
     store.migrate().await.expect("migrate");
-    assert_eq!(store.applied_migrations().await.expect("count"), 18);
+    assert_eq!(store.applied_migrations().await.expect("count"), 24);
     assert_eq!(count(&mut raw, "audit_events").await, 1);
     let unnamed = sqlx::query(
         "INSERT INTO audit_events (operation, outcome, actor_kind) \
@@ -996,4 +996,316 @@ async fn session_revoke_migration_keeps_sessions_and_audit_rows() {
     assert_eq!(sessions[0].client, None);
     drop((store, raw));
     database.drop_database().await;
+}
+
+const APPLICATION: Uuid = Uuid::from_u128(0xa);
+const BACK: &str = "https://client-one.test/bye";
+
+/// (actor, application) of each `session_end`, oldest first.
+type EndEvent = (Option<Uuid>, Option<Uuid>);
+
+impl Fixture {
+    async fn application(&mut self) {
+        sqlx::query(
+            "INSERT INTO applications (id, name, callbacks, secret_hash, sign_out_addresses) \
+             VALUES ($1, 'test-wiki', '{https://client-one.test/cb}', sha256('synthetic'), \
+             ARRAY[$2])",
+        )
+        .bind(APPLICATION)
+        .bind(BACK)
+        .execute(&mut self.raw)
+        .await
+        .expect("application");
+    }
+
+    /// What an ID token of this session would prove.
+    async fn hint(&mut self, token: &[u8; 32]) -> IdTokenHint {
+        let (session_id, account_id) =
+            sqlx::query_as("SELECT id, account_id FROM sso_sessions WHERE token_hash = $1")
+                .bind(token.as_slice())
+                .fetch_one(&mut self.raw)
+                .await
+                .expect("session");
+        IdTokenHint {
+            application_id: APPLICATION,
+            account_id,
+            session_id,
+        }
+    }
+
+    async fn whole_row(&mut self, token: &[u8; 32]) -> String {
+        sqlx::query_scalar("SELECT s::text FROM sso_sessions s WHERE token_hash = $1")
+            .bind(token.as_slice())
+            .fetch_one(&mut self.raw)
+            .await
+            .expect("row")
+    }
+
+    async fn end_events(&mut self) -> Vec<EndEvent> {
+        sqlx::query_as(
+            "SELECT actor_account_id, application_id FROM audit_events \
+             WHERE operation = 'session_end' ORDER BY id",
+        )
+        .fetch_all(&mut self.raw)
+        .await
+        .expect("events")
+    }
+
+    async fn sign_out(
+        &self,
+        token: Option<&[u8; 32]>,
+        claim: &SignOutClaim,
+        confirmed: bool,
+    ) -> SignOutDecision {
+        let decision = self.store.sign_out(token, claim, confirmed).await;
+        decision.expect("sign out")
+    }
+}
+
+fn claim(hint: Option<IdTokenHint>) -> SignOutClaim {
+    SignOutClaim {
+        application_id: Some(APPLICATION),
+        hint,
+        return_to: Some(BACK.to_owned()),
+    }
+}
+
+fn signed_out(ended: bool, proven: bool) -> SignOutDecision {
+    SignOutDecision::SignedOut {
+        ended,
+        proven,
+        return_to: Some(SignOutAddress::parse(BACK).expect("address")),
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn an_application_sign_out_asks_without_proof_and_reading_is_not_a_use() {
+    let mut fixture = Fixture::new().await;
+    fixture.application().await;
+    let member = fixture.member().await;
+    let token = fixture.sign_in(&fixture.admin).await;
+    let other = fixture.sign_in(&fixture.admin).await;
+    let theirs = fixture.sign_in(&member).await;
+    let mine = fixture.hint(&token).await;
+    let wrong_session = fixture.hint(&other).await;
+    let wrong_account = IdTokenHint {
+        account_id: member.id,
+        ..mine
+    };
+    let another_person = fixture.hint(&theirs).await;
+    fixture.age(&token, 600, 600).await;
+    let before = fixture.whole_row(&token).await;
+
+    let ask = SignOutDecision::Confirm {
+        username: fixture.admin.username.clone(),
+    };
+    for hint in [
+        None,
+        Some(wrong_session),
+        Some(wrong_account),
+        Some(another_person),
+    ] {
+        let decision = fixture.sign_out(Some(&token), &claim(hint), false).await;
+        assert_eq!(decision, ask);
+    }
+    let nothing = SignOutClaim::default();
+    assert_eq!(fixture.sign_out(Some(&token), &nothing, false).await, ask);
+    assert_eq!(fixture.whole_row(&token).await, before);
+    assert_eq!(fixture.end_events().await, []);
+
+    let proven = claim(Some(mine));
+    let decision = fixture.sign_out(Some(&token), &proven, false).await;
+    assert_eq!(decision, signed_out(true, true));
+    assert!(!fixture.live(&token).await);
+    assert!(fixture.live(&other).await);
+    // The answer was lost and the same call comes again.
+    let again = fixture.sign_out(Some(&token), &proven, false).await;
+    assert_eq!(again, signed_out(false, true));
+    let event = (Some(fixture.admin.id), Some(APPLICATION));
+    assert_eq!(fixture.end_events().await, [event]);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn an_event_names_an_unproven_application_only_after_a_yes() {
+    let mut fixture = Fixture::new().await;
+    fixture.application().await;
+    let admin = Some(fixture.admin.id);
+    let other = fixture.sign_in(&fixture.admin).await;
+    let other_hint = fixture.hint(&other).await;
+
+    // Confirmed with a `client_id` alone, then with a token of another session.
+    let token = fixture.sign_in(&fixture.admin).await;
+    let decision = fixture.sign_out(Some(&token), &claim(None), true).await;
+    assert_eq!(decision, signed_out(true, false));
+    let token = fixture.sign_in(&fixture.admin).await;
+    let decision = fixture
+        .sign_out(Some(&token), &claim(Some(other_hint)), true)
+        .await;
+    assert_eq!(decision, signed_out(true, true));
+    // An application that does not exist is named by neither.
+    let token = fixture.sign_in(&fixture.admin).await;
+    let unknown = SignOutClaim {
+        application_id: Some(Uuid::from_u128(0xdead)),
+        ..claim(None)
+    };
+    let decision = fixture.sign_out(Some(&token), &unknown, true).await;
+    let nowhere = SignOutDecision::SignedOut {
+        ended: true,
+        proven: false,
+        return_to: None,
+    };
+    assert_eq!(decision, nowhere);
+
+    // Expired sessions end without asking.
+    let idle = SESSION_IDLE_SECS;
+    for (own, hint, named) in [
+        (false, false, None),
+        (false, true, None),
+        (true, true, Some(APPLICATION)),
+    ] {
+        let token = fixture.sign_in(&fixture.admin).await;
+        let hint = match (own, hint) {
+            (true, _) => Some(fixture.hint(&token).await),
+            (false, true) => Some(other_hint),
+            (false, false) => None,
+        };
+        fixture.age(&token, idle, idle).await;
+        let decision = fixture.sign_out(Some(&token), &claim(hint), false).await;
+        assert_eq!(decision, signed_out(true, hint.is_some()));
+        assert_eq!(fixture.end_events().await.last(), Some(&(admin, named)));
+    }
+    let events = fixture.end_events().await;
+    let named = (admin, Some(APPLICATION));
+    assert_eq!(events[..3], [named, named, (admin, None)]);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn without_a_live_session_nothing_is_asked() {
+    let mut fixture = Fixture::new().await;
+    fixture.application().await;
+    let member = fixture.member().await;
+    for token in [None, Some(new_token())] {
+        let decision = fixture.sign_out(token.as_ref(), &claim(None), false).await;
+        assert_eq!(decision, signed_out(false, false));
+    }
+    for asked in ["https://client-one.test/bye/", "https://client-one.test/by"] {
+        let claim = SignOutClaim {
+            return_to: Some(asked.to_owned()),
+            ..claim(None)
+        };
+        let decision = fixture.sign_out(None, &claim, false).await;
+        let nowhere = SignOutDecision::SignedOut {
+            ended: false,
+            proven: false,
+            return_to: None,
+        };
+        assert_eq!(decision, nowhere);
+    }
+    // Disabling ends the sessions, so the row is left open by hand.
+    let token = fixture.sign_in(&member).await;
+    sqlx::query("UPDATE accounts SET status = 'disabled' WHERE id = $1")
+        .bind(member.id)
+        .execute(&mut fixture.raw)
+        .await
+        .expect("disable");
+    let decision = fixture.sign_out(Some(&token), &claim(None), false).await;
+    assert_eq!(decision, signed_out(true, false));
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_sign_out_waits_for_a_delete_of_its_application() {
+    let mut fixture = Fixture::new().await;
+    fixture.application().await;
+    let token = fixture.sign_in(&fixture.admin).await;
+    let proven = claim(Some(fixture.hint(&token).await));
+    let mut deleter = fixture.database.raw().await;
+    let mut tx = sqlx::Connection::begin(&mut deleter).await.expect("begin");
+    sqlx::query("DELETE FROM applications WHERE id = $1")
+        .bind(APPLICATION)
+        .execute(&mut *tx)
+        .await
+        .expect("delete");
+    let store = fixture.store.clone();
+    let waiting = proven.clone();
+    let sign_out = tokio::spawn(async move { store.sign_out(Some(&token), &waiting, false).await });
+    wait_for_lock_wait(&mut fixture.raw).await;
+    tx.commit().await.expect("commit");
+    // The application is gone, so its token proves nothing.
+    let ask = SignOutDecision::Confirm {
+        username: fixture.admin.username.clone(),
+    };
+    assert_eq!(sign_out.await.expect("join"), Ok(ask));
+    let decision = fixture.sign_out(Some(&token), &proven, true).await;
+    let nowhere = SignOutDecision::SignedOut {
+        ended: true,
+        proven: false,
+        return_to: None,
+    };
+    assert_eq!(decision, nowhere);
+    assert_eq!(fixture.end_events().await, [(Some(fixture.admin.id), None)]);
+    drop(deleter);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn without_a_live_session_the_application_is_not_locked() {
+    let mut fixture = Fixture::new().await;
+    fixture.application().await;
+    let expired = fixture.sign_in(&fixture.admin).await;
+    fixture
+        .age(&expired, SESSION_IDLE_SECS, SESSION_IDLE_SECS)
+        .await;
+    let mut holder = fixture.database.raw().await;
+    let mut tx = sqlx::Connection::begin(&mut holder).await.expect("begin");
+    sqlx::query("SELECT id FROM applications WHERE id = $1 FOR UPDATE")
+        .bind(APPLICATION)
+        .execute(&mut *tx)
+        .await
+        .expect("lock application");
+    let own = fixture.sign_in(&fixture.admin).await;
+    let proven = claim(Some(fixture.hint(&own).await));
+    fixture
+        .age(&own, SESSION_IDLE_SECS, SESSION_IDLE_SECS)
+        .await;
+    for (token, claim) in [
+        (None, claim(None)),
+        (Some(new_token()), claim(None)),
+        (Some(expired), claim(None)),
+        (Some(own), proven),
+    ] {
+        let answer = fixture.sign_out(token.as_ref(), &claim, false);
+        tokio::time::timeout(Duration::from_secs(2), answer)
+            .await
+            .expect("answers while the application is held");
+    }
+    tx.rollback().await.expect("rollback");
+    drop(holder);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_sign_out_whose_event_fails_ends_nothing() {
+    let mut fixture = Fixture::new().await;
+    fixture.application().await;
+    let token = fixture.sign_in(&fixture.admin).await;
+    let proven = claim(Some(fixture.hint(&token).await));
+    execute(
+        &mut fixture.raw,
+        "ALTER TABLE audit_events ADD CONSTRAINT no_session_end \
+         CHECK (operation <> 'session_end') NOT VALID",
+    )
+    .await;
+    let outcome = fixture.store.sign_out(Some(&token), &proven, false).await;
+    assert!(outcome.is_err());
+    assert!(fixture.live(&token).await);
+    fixture.drop_database().await;
 }

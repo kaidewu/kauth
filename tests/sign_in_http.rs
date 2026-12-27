@@ -856,6 +856,43 @@ async fn disable_takes_effect_with_warm_sessions_and_redis_down() {
 
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn the_same_passkey_signs_in_after_a_reactivation() {
+    let mut fixture = Fixture::new().await;
+    let admin = fixture.admin;
+    let member = fixture.member().await;
+    let admin_session = fixture.sign_in(&admin).await;
+    let old = fixture.sign_in(&member).await;
+    let open = fixture.begin(&member).await;
+    let cookie = Some(admin_session.as_str());
+    for action in ["disable", "reactivate"] {
+        let path = format!("/api/v1/accounts/{}/{action}", member.id);
+        let response = fixture
+            .send(Method::POST, &path, &[ORIGIN], cookie, None)
+            .await;
+        assert_eq!(response.status(), StatusCode::OK, "{action}");
+    }
+    assert_eq!(
+        fixture.status(SESSION, &old).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    // A sign-in opened before the disable still ends in one new session.
+    let sessions = fixture.sessions().await;
+    let response = fixture.attempt(&open, &open.assertion(&member, 0)).await;
+    let new = session_cookie(&response);
+    assert_eq!(fixture.status(SESSION, &new).await, StatusCode::OK);
+    assert_eq!(fixture.sessions().await, sessions + 1);
+    let again = fixture.sign_in(&member).await;
+    assert_eq!(fixture.status(SESSION, &again).await, StatusCode::OK);
+    assert_eq!(
+        fixture.status(SESSION, &old).await,
+        StatusCode::UNAUTHORIZED
+    );
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
 async fn mutations_require_the_exact_origin_and_spend_nothing_without_it() {
     let fixture = Fixture::new().await;
     let admin = fixture.admin;

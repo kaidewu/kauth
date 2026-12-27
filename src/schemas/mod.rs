@@ -9,6 +9,7 @@ pub mod oidc;
 pub mod passkey;
 pub mod session;
 pub mod sign_in;
+pub mod sign_out;
 pub mod token;
 
 pub use account::{
@@ -18,12 +19,15 @@ pub use account::{
 };
 pub use application::{
     ApplicationListResponse, ApplicationRegistrationResponse, ApplicationResponse,
-    RegisterApplicationRequest,
+    EditApplicationRequest, RegisterApplicationRequest,
 };
 pub use audit::{AuditEventListResponse, AuditEventResponse};
 pub use enrollment::{BeginEnrollmentRequest, BeginEnrollmentResponse, FinishEnrollmentRequest};
 pub use error::{ErrorCode, ErrorResponse};
-pub use group::{CreateGroupRequest, GroupListResponse, GroupMemberListResponse, GroupResponse};
+pub use group::{
+    CreateGroupRequest, GroupListResponse, GroupMemberListResponse, GroupResponse,
+    RenameGroupRequest,
+};
 pub use health::{HealthResponse, HealthStatus};
 pub use oidc::{DiscoveryResponse, JwkResponse, JwkSetResponse};
 pub use passkey::{
@@ -31,6 +35,8 @@ pub use passkey::{
 };
 pub use session::SessionResponse;
 pub use sign_in::{BeginSignInRequest, BeginSignInResponse, FinishSignInRequest};
+pub use sign_out::{SignOutCallRequest, SignOutCallResponse};
 pub use token::{
-    AccessTokenClaims, IdTokenClaims, TokenErrorResponse, TokenResponse, UserInfoResponse,
+    AccessTokenClaims, IdTokenClaims, IdTokenHintClaims, TokenErrorResponse, TokenResponse,
+    UserInfoResponse,
 };

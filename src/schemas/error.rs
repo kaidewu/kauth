@@ -21,6 +21,7 @@ pub enum ErrorCode {
     PasskeyRejected,
     LastPasskey,
     GroupNameTaken,
+    GroupInUse,
     ApplicationNameTaken,
     Unavailable,
     Internal,

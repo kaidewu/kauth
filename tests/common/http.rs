@@ -12,7 +12,7 @@ use kauth::domain::{
 };
 use kauth::services::{
     AccountService, ApplicationService, AuditService, AuthorizationService, EnrollmentService,
-    GroupService, PasskeyService, SessionService, SignInService, TokenService,
+    GroupService, PasskeyService, SessionService, SignInService, SignOutService, TokenService,
 };
 use kauth::storage::{Dependencies, EphemeralStore, PostgresStore, SharedDependencies};
 use serde_json::Value;
@@ -59,6 +59,11 @@ pub fn router_for(dependencies: SharedDependencies, origin: &str, web_dir: &Path
             origin.clone(),
         )),
         token: Arc::new(TokenService::new(
+            dependencies.clone(),
+            origin.clone(),
+            signing_key.clone(),
+        )),
+        sign_out: Arc::new(SignOutService::new(
             dependencies,
             origin.clone(),
             signing_key.clone(),

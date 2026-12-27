@@ -14,6 +14,10 @@ type ChangeOutcome = Result<Result<Account, AccountRejection>, DependencyError>;
 
 /// Advisory lock held by every transaction that claims a username or an email.
 const NAME_CLAIM_LOCK: i64 = 5001;
+/// Advisory lock held by every transaction that creates, renames or deletes a group.
+pub(super) const GROUP_NAME_CLAIM_LOCK: i64 = 5002;
+/// Advisory lock held by every transaction that creates, renames or deletes an application.
+pub(super) const APPLICATION_NAME_CLAIM_LOCK: i64 = 5003;
 
 pub(super) struct LockedAccount {
     pub(super) account: Account,
@@ -61,9 +65,9 @@ pub(super) async fn lock_account(
 /// Taken before any row lock, in its own statement, so that later reads see the previous holder's
 /// commit.
 // ponytail: global lock, per-name key if account creation ever matters for throughput.
-async fn claim_names(conn: &mut PgConnection) -> Result<(), DependencyError> {
+pub(super) async fn claim_names(conn: &mut PgConnection, lock: i64) -> Result<(), DependencyError> {
     sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(NAME_CLAIM_LOCK)
+        .bind(lock)
         .execute(conn)
         .await?;
     Ok(())
@@ -154,7 +158,7 @@ impl PostgresStore {
         let audit_actor = AuditActor::Account(actor);
         let operation = AuditOperation::AccountCreate;
         let mut tx = self.pool.begin().await?;
-        claim_names(&mut tx).await?;
+        claim_names(&mut tx, NAME_CLAIM_LOCK).await?;
         let holder = lock_actor_and_target(&mut tx, audit_actor, None, Some(username)).await?;
         let holder = match holder {
             Ok(holder) => holder,
@@ -209,7 +213,7 @@ impl PostgresStore {
         let audit_actor = AuditActor::Account(actor);
         let operation = AuditOperation::AccountRename;
         let mut tx = self.pool.begin().await?;
-        claim_names(&mut tx).await?;
+        claim_names(&mut tx, NAME_CLAIM_LOCK).await?;
         let found = match lock_actor_and_target(&mut tx, audit_actor, Some(target), None).await? {
             Ok(found) => found,
             Err(rejection) => return Ok(Err(rejection)),
@@ -256,7 +260,7 @@ impl PostgresStore {
         let audit_actor = AuditActor::Account(actor.account_id);
         let operation = AuditOperation::AccountEmailChange;
         let mut tx = self.pool.begin().await?;
-        claim_names(&mut tx).await?;
+        claim_names(&mut tx, NAME_CLAIM_LOCK).await?;
         let found = match lock_actor_and_target(&mut tx, audit_actor, Some(target), None).await? {
             Ok(found) => found.map(|locked| locked.account),
             Err(rejection) => return Ok(Err(rejection)),
@@ -324,6 +328,49 @@ impl PostgresStore {
             }
         };
         audit_change(&mut tx, operation, actor, audit_target, Some(rejection)).await?;
+        tx.commit().await?;
+        Ok(Err(rejection))
+    }
+
+    /// Active with a passkey, pending without one. Ended sessions stay ended and the old code
+    /// dies. An account that is not disabled is returned as it is, so its code survives.
+    pub async fn reactivate_account(&self, actor: &ActiveSession, target: Uuid) -> ChangeOutcome {
+        let audit_actor = AuditActor::Account(actor.account_id);
+        let operation = AuditOperation::AccountReactivate;
+        let mut tx = self.pool.begin().await?;
+        let found = match lock_actor_and_target(&mut tx, audit_actor, Some(target), None).await? {
+            Ok(found) => found.map(|locked| locked.account),
+            Err(rejection) => {
+                let denied = Some(rejection);
+                audit_change(&mut tx, operation, actor.account_id, None, denied).await?;
+                tx.commit().await?;
+                return Ok(Err(rejection));
+            }
+        };
+        let audit_target = found.as_ref().map(|account| account.id);
+        let live = session::is_live(&mut tx, actor.id, actor.account_id).await?;
+        let rejection = match found {
+            _ if !live => AccountRejection::ActorSessionEnded,
+            None => AccountRejection::UnknownAccount,
+            Some(account) if account.status != AccountStatus::Disabled => return Ok(Ok(account)),
+            Some(mut account) => {
+                let status: String = sqlx::query_scalar(
+                    "UPDATE accounts SET status = CASE WHEN EXISTS \
+                     (SELECT 1 FROM passkeys WHERE account_id = $1) \
+                     THEN 'active' ELSE 'pending' END WHERE id = $1 RETURNING status",
+                )
+                .bind(target)
+                .fetch_one(&mut *tx)
+                .await?;
+                account.status = AccountStatus::parse(&status).ok_or(DependencyError::Other)?;
+                enrollment::retire_code(&mut tx, target).await?;
+                audit_change(&mut tx, operation, actor.account_id, audit_target, None).await?;
+                tx.commit().await?;
+                return Ok(Ok(account));
+            }
+        };
+        let denied = Some(rejection);
+        audit_change(&mut tx, operation, actor.account_id, audit_target, denied).await?;
         tx.commit().await?;
         Ok(Err(rejection))
     }

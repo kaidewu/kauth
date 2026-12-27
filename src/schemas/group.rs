@@ -18,6 +18,18 @@ impl fmt::Debug for CreateGroupRequest {
     }
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameGroupRequest {
+    pub name: String,
+}
+
+impl fmt::Debug for RenameGroupRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RenameGroupRequest([redacted])")
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct GroupResponse {
     pub id: Uuid,
@@ -50,6 +62,8 @@ mod tests {
     #[test]
     fn debug_is_redacted() {
         let request: CreateGroupRequest = serde_json::from_str(r#"{"name":"canary"}"#).unwrap();
+        assert!(!format!("{request:?}").contains("canary"));
+        let request: RenameGroupRequest = serde_json::from_str(r#"{"name":"canary"}"#).unwrap();
         assert!(!format!("{request:?}").contains("canary"));
     }
 }

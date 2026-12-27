@@ -3,7 +3,7 @@ WORKDIR /build/web
 RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN corepack install && pnpm install --frozen-lockfile
-COPY web/index.html web/enroll.html web/console.html web/passkeys.html web/groups.html web/applications.html web/audit.html web/denied.html web/invalid-request.html web/tsconfig.json web/vite.config.ts ./
+COPY web/index.html web/enroll.html web/console.html web/passkeys.html web/groups.html web/applications.html web/audit.html web/denied.html web/invalid-request.html web/sign-out.html web/tsconfig.json web/vite.config.ts ./
 COPY web/src ./src
 RUN pnpm build
 

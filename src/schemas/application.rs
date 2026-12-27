@@ -10,6 +10,9 @@ use crate::domain::{Application, BrowserToken};
 pub struct RegisterApplicationRequest {
     pub name: String,
     pub callbacks: Vec<String>,
+    /// Optional, so that clients of 0.3.0 keep working.
+    #[serde(default)]
+    pub sign_out_addresses: Vec<String>,
 }
 
 impl fmt::Debug for RegisterApplicationRequest {
@@ -19,10 +22,26 @@ impl fmt::Debug for RegisterApplicationRequest {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EditApplicationRequest {
+    pub name: String,
+    pub callbacks: Vec<String>,
+    /// Required: a default would erase them in silence.
+    pub sign_out_addresses: Vec<String>,
+}
+
+impl fmt::Debug for EditApplicationRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("EditApplicationRequest([redacted])")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct ApplicationResponse {
     pub client_id: Uuid,
     pub name: String,
     pub callbacks: Vec<String>,
+    pub sign_out_addresses: Vec<String>,
 }
 
 impl fmt::Debug for ApplicationResponse {
@@ -37,6 +56,11 @@ impl From<Application> for ApplicationResponse {
             client_id: application.id,
             name: application.name.as_str().to_owned(),
             callbacks: application.callbacks.iter().map(str::to_owned).collect(),
+            sign_out_addresses: application
+                .sign_out_addresses
+                .iter()
+                .map(str::to_owned)
+                .collect(),
         }
     }
 }
@@ -77,13 +101,19 @@ mod tests {
             r#"{"name":"canary","callbacks":["https://canary.kauth.test/cb"]}"#,
         )
         .unwrap();
+        let edit: EditApplicationRequest = serde_json::from_str(
+            r#"{"name":"canary","callbacks":["https://canary.kauth.test/cb"],
+                "sign_out_addresses":["https://canary.kauth.test/bye"]}"#,
+        )
+        .unwrap();
         let response: ApplicationRegistrationResponse = serde_json::from_str(
             r#"{"application":{"client_id":"00000000-0000-0000-0000-000000000005",
-                "name":"canary","callbacks":["https://canary.kauth.test/cb"]},
+                "name":"canary","callbacks":["https://canary.kauth.test/cb"],
+                "sign_out_addresses":["https://canary.kauth.test/bye"]},
                 "client_secret":"canary"}"#,
         )
         .unwrap();
-        let shown = format!("{request:?}{response:?}{:?}", response.application);
+        let shown = format!("{request:?}{edit:?}{response:?}{:?}", response.application);
         assert!(!shown.contains("canary"));
     }
 }

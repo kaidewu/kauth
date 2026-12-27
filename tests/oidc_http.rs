@@ -45,6 +45,7 @@ async fn discovery_is_exactly_the_published_document() {
             "token_endpoint": "https://auth.kauth.test/oidc/token",
             "userinfo_endpoint": "https://auth.kauth.test/oidc/userinfo",
             "jwks_uri": "https://auth.kauth.test/oidc/jwks",
+            "end_session_endpoint": "https://auth.kauth.test/oidc/logout",
             "scopes_supported": ["openid", "profile", "email", "groups", "offline_access"],
             "claims_supported": [
                 "iss", "sub", "aud", "exp", "iat", "auth_time", "nonce", "sid",

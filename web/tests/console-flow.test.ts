@@ -39,6 +39,8 @@ function setup(...replies: (Response | Error)[]) {
     openEmail: vi.fn(),
     showEmailMessage: vi.fn(),
     emailOpen: vi.fn(() => true),
+    openReactivation: vi.fn(),
+    showReactivation: vi.fn(),
   };
   const flow = createConsoleFlow({
     api: createSessionApi(fetcher),
@@ -422,7 +424,7 @@ describe("console rename and disable", () => {
     ["pending", "test-member", false, ["new-code", "rename", "edit-email", "disable"]],
     ["active", "test-member", false, ["rename", "edit-email", "make-admin", "recover", "disable"]],
     ["active", "test-other-admin", true, ["rename", "edit-email", "remove-admin", "recover", "disable"]],
-    ["disabled", "test-member", false, ["rename", "edit-email"]],
+    ["disabled", "test-member", false, ["rename", "edit-email", "reactivate"]],
     ["active", "test-admin", true, ["rename", "edit-email"]],
   ] as const)("offers %s %s its row actions", (status, username, is_administrator, actions) => {
     const account: AccountResponse = { ...member, status, username, is_administrator };
@@ -632,4 +634,130 @@ describe("console email", () => {
       expect(page.view.openEmail).toHaveBeenCalledExactlyOnceWith(account);
     },
   );
+});
+
+describe("console reactivation", () => {
+  const account: AccountResponse = { ...member, status: "disabled" };
+  const other: AccountResponse = { ...account, id: "00000000-0000-0000-0000-000000000003" };
+  const BASE = `/api/v1/accounts/${account.id}`;
+  const LIST = "GET /api/v1/accounts";
+  const SESSION = "GET /api/v1/session";
+  const readers = { id: "test-group", name: "test-readers" };
+  const groups = () => Response.json({ groups: [readers] });
+  const accountsWith = (...accounts: AccountResponse[]) => Response.json({ accounts });
+  const requests = (page: ReturnType<typeof setup>) =>
+    page.fetcher.mock.calls.map(([url, init]) => `${init?.method} ${String(url)}`);
+  const lastShown = (page: ReturnType<typeof setup>) => page.view.showReactivation.mock.lastCall?.[0];
+  const down = () => refused(503, "unavailable");
+
+  it("opens at once, then shows the account and groups as read now", async () => {
+    const current = { ...account, is_administrator: true };
+    const page = setup(groups(), accountsWith(current));
+    const asked = page.flow.askReactivation(account);
+    expect(page.view.openReactivation).toHaveBeenCalledExactlyOnceWith(account);
+    await asked;
+    expect(requests(page)).toEqual([`GET ${BASE}/groups`, LIST]);
+    expect(lastShown(page)).toEqual({ state: "ready", account: current, groups: [readers] });
+    // No busy state and no status: the opener keeps the focus.
+    expect(page.view.show).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [[down(), accountsWith(account)], "unreadable"],
+    [[refused(404, "not_found"), accountsWith(account)], "unreadable"],
+    [[new TypeError(), accountsWith(account)], "unreadable"],
+    [[groups(), down()], "unreadable"],
+    [[groups(), accountsWith(other)], "unreadable"],
+    [[groups(), accountsWith({ ...account, status: "active" })], "not_disabled"],
+    [[groups(), accountsWith({ ...account, status: "pending" })], "not_disabled"],
+  ] as const)("offers nothing after %#", async (replies, state) => {
+    const page = setup(...replies);
+    await page.flow.askReactivation(account);
+    expect(page.view.showReactivation.mock.calls).toEqual([[{ state }]]);
+    expect(page.navigate).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [anonymous(), accountsWith(account)],
+    [refused(403, "forbidden"), accountsWith(account)],
+    [groups(), anonymous()],
+    [down(), refused(403, "forbidden")],
+  ])("leaves when a read is refused (%#)", async (...replies) => {
+    const page = setup(...replies);
+    await page.flow.askReactivation(account);
+    expect(page.navigate).toHaveBeenCalledExactlyOnceWith("/");
+    expect(page.view.showReactivation).not.toHaveBeenCalled();
+  });
+
+  /** Requests wait until the test answers them. */
+  function held() {
+    const page = setup();
+    const waiting: ((reply: Response) => void)[] = [];
+    page.fetcher.mockImplementation(() => new Promise((resolve) => waiting.push(resolve)));
+    return { page, waiting };
+  }
+
+  it("never fills the dialog of one account with the reads of another", async () => {
+    const { page, waiting } = held();
+    const first = page.flow.askReactivation(account);
+    const second = page.flow.askReactivation(other);
+    waiting[2]!(groups());
+    waiting[3]!(accountsWith(account, other));
+    await second;
+    waiting[0]!(groups());
+    waiting[1]!(accountsWith(account, other));
+    await first;
+    expect(page.view.showReactivation.mock.calls).toEqual([
+      [{ state: "ready", account: other, groups: [readers] }],
+    ]);
+  });
+
+  it.each([
+    ["an action", (page: ReturnType<typeof setup>) => void page.flow.disable(other.id)],
+    ["pagehide", (page: ReturnType<typeof setup>) => page.flow.hidden()],
+  ])("drops the reads after %s", async (_, run) => {
+    for (const reply of [groups, anonymous]) {
+      const { page, waiting } = held();
+      const asked = page.flow.askReactivation(account);
+      run(page);
+      waiting[0]!(reply());
+      waiting[1]!(accountsWith(account));
+      await asked;
+      expect(page.view.showReactivation).not.toHaveBeenCalled();
+      expect(page.navigate).not.toHaveBeenCalled();
+    }
+  });
+
+  it("opens nothing while another request runs", async () => {
+    const { page } = held();
+    void page.flow.disable(other.id);
+    await page.flow.askReactivation(account);
+    expect(page.view.openReactivation).not.toHaveBeenCalled();
+  });
+
+  const POST = `POST ${BASE}/reactivate`;
+  const done = () => Response.json({ ...account, status: "active" });
+
+  it.each([
+    [[done(), accountsWith(account)], "reactivated", [POST, LIST]],
+    [[done(), down()], "reactivated_stale", [POST, LIST]],
+    [[refused(404, "not_found"), accountsWith()], "not_found", [POST, LIST]],
+    [[refused(400, "invalid_request")], "invalid_request", [POST]],
+    [[down(), admin(), accountsWith(account)], "outcome_unknown", [POST, SESSION, LIST]],
+    [[refused(500, "internal"), admin(), accountsWith(account)], "outcome_unknown", [POST, SESSION, LIST]],
+    [[new TypeError(), admin(), accountsWith(account)], "outcome_unknown", [POST, SESSION, LIST]],
+  ] as const)("reports the outcome of a reactivation (%#)", async (replies, notice, sent) => {
+    const page = setup(...replies);
+    await page.flow.reactivate(account.id);
+    expect(requests(page)).toEqual(sent);
+    expect(page.view.closeDialogs).toHaveBeenCalledOnce();
+    expect(page.view.show).toHaveBeenLastCalledWith({ name: notice }, true);
+    expect(CONSOLE_MESSAGES[notice]).not.toBe("");
+  });
+
+  it.each([anonymous(), refused(403, "forbidden")])("leaves when refused (%#)", async (reply) => {
+    const page = setup(reply);
+    await page.flow.reactivate(account.id);
+    expect(page.navigate).toHaveBeenCalledExactlyOnceWith("/");
+  });
 });

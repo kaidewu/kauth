@@ -125,6 +125,7 @@ function apis(groups = directory.groups): AccessApis {
             client_id: id,
             name,
             callbacks: [],
+            sign_out_addresses: [],
           })),
         }),
       groups: async (id) =>

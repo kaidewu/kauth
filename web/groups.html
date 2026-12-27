@@ -54,9 +54,25 @@
             </section>
             <div class="detail">
               <section id="member-panel" class="record" aria-labelledby="members-title" hidden>
-                <h2 id="members-title" class="big" tabindex="-1">
-                  <span class="quiet">Members of</span> <span id="members-group"></span>
-                </h2>
+                <div class="title">
+                  <h2 id="members-title" class="big" tabindex="-1">
+                    <span class="quiet">Members of</span> <span id="members-group"></span>
+                  </h2>
+                  <div class="pair">
+                    <button id="rename-open" type="button" aria-labelledby="rename-open members-group">
+                      Rename
+                    </button>
+                    <button
+                      id="delete-open"
+                      class="danger"
+                      type="button"
+                      aria-labelledby="delete-open members-group"
+                    >
+                      Delete
+                    </button>
+                  </div>
+                </div>
+                <p id="in-use" class="muted" hidden></p>
                 <section class="sub" aria-labelledby="access-title">
                   <h3 id="access-title">Access</h3>
                   <div id="orbit" class="plot" aria-hidden="true"></div>
@@ -105,6 +121,57 @@
           </dialog>
         </fieldset>
       </div>
+      <dialog id="rename-dialog" aria-labelledby="rename-title">
+        <h2 id="rename-title">Rename <span id="rename-name"></span></h2>
+        <form id="rename-group" method="post">
+          <div class="field">
+            <label for="new-name">New name</label>
+            <p id="name-rules">
+              3 to 64 characters: letters, digits, dot, underscore or hyphen, starting with a letter
+              or digit. Saved in lowercase.
+            </p>
+            <p id="rename-note">
+              Applications that read <code>groups</code> get the new name with the next ID token. If
+              one gives a role by the old name, change it there too.
+            </p>
+            <input
+              id="new-name"
+              name="name"
+              aria-describedby="name-rules rename-note"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              autofocus
+              required
+            />
+          </div>
+          <div class="pair">
+            <button id="rename-cancel" type="button">Cancel</button>
+            <button class="primary" type="submit">Save</button>
+          </div>
+        </form>
+      </dialog>
+      <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-note">
+        <h2 id="delete-title">Delete <span id="delete-name"></span>?</h2>
+        <p id="delete-note"></p>
+        <form id="delete-form" method="post">
+          <div class="field">
+            <label for="delete-typed">Type <strong id="delete-expected"></strong> to confirm</label>
+            <input
+              id="delete-typed"
+              autocomplete="off"
+              autocapitalize="none"
+              spellcheck="false"
+              autofocus
+              required
+            />
+          </div>
+          <div class="pair">
+            <button id="delete-cancel" type="button">Cancel</button>
+            <button id="delete-submit" class="danger" type="submit" disabled>Delete group</button>
+          </div>
+        </form>
+      </dialog>
     </main>
   </body>
 </html>

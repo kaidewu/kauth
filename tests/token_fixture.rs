@@ -3,7 +3,7 @@ mod common;
 use common::assertion::{Assertion, USER_PRESENT_AND_VERIFIED};
 use common::attestation::register;
 use common::http::{ORIGIN, RP_ID};
-use common::{AccessAuditRow, TestDatabase, access_audit_rows, execute};
+use common::{AccessAuditRow, TestDatabase, access_audit_rows, execute, wait_for_lock_wait};
 use kauth::domain::{
     AccessDenial, ActiveSession, ApplicationName, AuditReason, AuthorizationDecision,
     AuthorizationRequest, BrowserToken, Callbacks, Email, ExchangeRejection, GroupName,
@@ -107,7 +107,7 @@ impl Fixture {
         for (name, secret) in [("test-wiki", [7; 32]), ("test-notes", [8; 32])] {
             let name = ApplicationName::parse(name).expect("synthetic application name");
             let registered = store
-                .register_application(&acting, &name, &callbacks, &secret)
+                .register_application(&acting, &name, &callbacks, &Default::default(), &secret)
                 .await;
             applications.push(registered.expect("register").expect("accepted").id);
         }
@@ -772,6 +772,38 @@ async fn an_ended_session_refuses_the_exchange() {
 
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_reactivation_brings_back_no_code_or_token_from_before() {
+    let mut fixture = Fixture::new().await;
+    let code = fixture.code().await;
+    let token = fixture.refresh().await;
+    let before = fixture.renewed(&token).await;
+    // Without a passkey the account would return as pending.
+    execute(
+        &mut fixture.raw,
+        "INSERT INTO passkeys (account_id, credential_id, credential) \
+         VALUES ('00000000-0000-0000-0000-000000000002', 'synthetic', '{}')",
+    )
+    .await;
+    let disabled = fixture.store.disable_account(ADMIN, MEMBER).await;
+    assert!(disabled.expect("disable").is_ok());
+    let returned = fixture
+        .store
+        .reactivate_account(&fixture.acting, MEMBER)
+        .await;
+    assert!(returned.expect("reactivate").is_ok());
+
+    let ended = refused(Some(MEMBER), ExchangeRejection::SessionEnded);
+    assert_eq!(fixture.exchange(&code).await, ended);
+    assert_eq!(fixture.renew(&token).await, no_renewal(ENDED));
+
+    let code = fixture.code().await;
+    let grant = fixture.granted(&code).await;
+    assert_eq!(grant.groups, before.groups);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
 async fn a_failed_audit_insert_leaves_the_code_unused() {
     let mut fixture = Fixture::new().await;
     let code = fixture.code().await;
@@ -1402,5 +1434,519 @@ async fn passkey_removal_a_new_sign_in_and_recovery_end_the_renewal() {
     assert_refused(&mut fixture, &token, ENDED).await;
     // Also without a renewal while the account was pending.
     assert_refused(&mut fixture, &unrenewed, ENDED).await;
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_removed_callback_and_a_renewed_secret_keep_codes_and_refresh_tokens() {
+    let mut fixture = Fixture::new().await;
+    let token = fixture.refresh().await;
+    let code = fixture.code().await;
+    let name = ApplicationName::parse("test-wiki").expect("synthetic application name");
+    let other = Callbacks::parse(&["https://app-one.kauth.test/new"]).expect("callbacks");
+    let edited = fixture
+        .store
+        .edit_application(
+            &fixture.acting,
+            fixture.application,
+            &name,
+            &other,
+            &Default::default(),
+        )
+        .await;
+    assert!(edited.expect("edit").is_ok());
+    let renewed = fixture
+        .store
+        .renew_application_secret(&fixture.acting, fixture.application, &[9; 32])
+        .await;
+    assert!(renewed.expect("renew").is_ok());
+    assert_eq!(fixture.tokens().await, 1);
+    fixture.renewed(&token).await;
+    // The code is compared with its own callback, not with the list of the application.
+    fixture.granted(&code).await;
+    fixture.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn an_edit_and_a_secret_renewal_wait_for_an_exchange() {
+    let mut fixture = Fixture::new().await;
+    for edit in [true, false] {
+        let code = fixture.code().await;
+        let mut held = fixture.database.raw().await;
+        let mut tx = held.begin().await.expect("begin");
+        // Only the exchange writes here, after it has locked the application.
+        execute(&mut tx, "LOCK TABLE refresh_tokens IN SHARE MODE").await;
+        let (store, app, hash) = (fixture.store.clone(), fixture.application, code.hash);
+        let exchange = tokio::spawn(async move {
+            store
+                .exchange_code(app, Some(&hash), &request(), &refresh_hash())
+                .await
+        });
+        wait_for_lock_wait(&mut fixture.raw).await;
+        let (store, acting) = (fixture.store.clone(), fixture.acting.clone());
+        let change = tokio::spawn(async move {
+            if edit {
+                let name = ApplicationName::parse("test-docs").expect("application name");
+                let callbacks = Callbacks::parse(&[CALLBACK]).expect("callbacks");
+                let sign_out = Default::default();
+                let edited = store.edit_application(&acting, app, &name, &callbacks, &sign_out);
+                edited.await.map(|edited| edited.map(drop))
+            } else {
+                let renewed = store.renew_application_secret(&acting, app, &[9; 32]);
+                renewed.await.map(|renewed| renewed.map(drop))
+            }
+        });
+        wait_for_two_lock_waits(&mut fixture.raw).await;
+        tx.commit().await.expect("commit");
+        let decision = exchange.await.expect("join");
+        assert!(
+            matches!(decision, Ok(ExchangeDecision::Granted(_))),
+            "edit: {edit}: {decision:?}"
+        );
+        assert_eq!(change.await.expect("join"), Ok(Ok(())), "edit: {edit}");
+    }
+    fixture.drop_database().await;
+}
+
+fn gone(account_id: Option<Uuid>) -> Result<ExchangeDecision, DependencyError> {
+    Ok(ExchangeDecision::Refused {
+        account_id,
+        reason: AuditReason::Access(AccessDenial::UnknownApplication),
+    })
+}
+
+/// What a delete of the application does, for a transaction that the test holds open.
+async fn raw_delete(conn: &mut PgConnection, application: Uuid) {
+    for statement in [
+        "DELETE FROM application_groups WHERE application_id = $1",
+        "DELETE FROM authorization_codes WHERE application_id = $1",
+        "DELETE FROM refresh_tokens WHERE application_id = $1",
+        "DELETE FROM applications WHERE id = $1",
+    ] {
+        sqlx::query(statement)
+            .bind(application)
+            .execute(&mut *conn)
+            .await
+            .expect("raw delete");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_request_that_meets_a_delete_in_progress_finds_no_application() {
+    for case in [
+        "code",
+        "unknown code",
+        "ended code",
+        "token",
+        "ended token",
+        "unknown token",
+    ] {
+        let mut fixture = Fixture::new().await;
+        let app = fixture.application;
+        let token = fixture.refresh().await;
+        let code = fixture.code().await;
+        if case.starts_with("ended") {
+            for session in [code.session, token.session] {
+                sqlx::query("UPDATE sso_sessions SET ended_at = clock_timestamp() WHERE id = $1")
+                    .bind(session)
+                    .execute(&mut fixture.raw)
+                    .await
+                    .expect("end");
+            }
+        }
+        let mark = fixture.mark().await;
+        let mut holder = fixture.database.raw().await;
+        let mut held = holder.begin().await.expect("begin");
+        raw_delete(&mut held, app).await;
+        let store = fixture.store.clone();
+        let (code_hash, token_hash) = (code.hash, token.hash);
+        let call = tokio::spawn(async move {
+            let unknown = hash(TokenPurpose::AuthorizationCode);
+            let code_hash = match case {
+                "unknown code" => unknown,
+                _ => code_hash,
+            };
+            let token_hash = match case {
+                "unknown token" => unknown,
+                _ => token_hash,
+            };
+            if case.ends_with("code") {
+                store
+                    .exchange_code(app, Some(&code_hash), &request(), &refresh_hash())
+                    .await
+            } else {
+                store.renew(app, Some(&token_hash), None).await
+            }
+        });
+        wait_for_lock_wait(&mut fixture.raw).await;
+        held.commit().await.expect("commit");
+        let account = (!case.starts_with("unknown")).then_some(MEMBER);
+        assert_eq!(call.await.expect("join"), gone(account), "{case}");
+        assert_eq!(fixture.rows_since(mark).await, [], "{case}");
+        drop(holder);
+        fixture.drop_database().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_deleted_application_is_unknown_to_a_renewal() {
+    let mut fixture = Fixture::new().await;
+    let app = fixture.application;
+    let token = fixture.refresh().await;
+    // Only the token is gone: as today.
+    execute(&mut fixture.raw, "DELETE FROM refresh_tokens").await;
+    assert_eq!(fixture.renew(&token).await, no_renewal(UNKNOWN));
+    // The hourly mark of `app` is now spent; that of the other application is free.
+    for application in [app, fixture.other_application] {
+        let deleted = fixture
+            .store
+            .delete_application(&fixture.acting, application)
+            .await;
+        assert_eq!(deleted, Ok(Ok(())));
+        let mark = fixture.mark().await;
+        let renewed = fixture
+            .store
+            .renew(application, Some(&token.hash), None)
+            .await;
+        assert_eq!(renewed, gone(None));
+        assert_eq!(fixture.rows_since(mark).await, []);
+    }
+    fixture.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_sign_in_skips_the_old_rows_that_a_delete_holds() {
+    let mut fixture = Fixture::new().await;
+    let (app, other) = (fixture.application, fixture.other_application);
+    let added = fixture
+        .store
+        .add_application_group(&fixture.acting, other, fixture.group)
+        .await;
+    assert_eq!(added, Ok(Ok(true)));
+    let token = fixture.refresh().await;
+    let code = fixture.code().await;
+    fixture.age(&code, 120.0).await;
+    for (lock, row) in [
+        (
+            "SELECT 1 FROM authorization_codes WHERE code_hash = $1 FOR UPDATE",
+            code.hash,
+        ),
+        (
+            "SELECT 1 FROM refresh_tokens WHERE token_hash = $1 FOR UPDATE",
+            token.hash,
+        ),
+    ] {
+        if row == token.hash {
+            fixture.age_session(token.session, 172_800.0, 0.0).await;
+        }
+        let session = open_session(&mut fixture.raw, MEMBER).await;
+        let mut holder = fixture.database.raw().await;
+        let mut held = holder.begin().await.expect("begin");
+        let locked = sqlx::query(lock).bind(row.as_slice()).execute(&mut *held);
+        assert_eq!(locked.await.expect("lock").rows_affected(), 1);
+        let signed_in = fixture.code_for(&session, other);
+        tokio::time::timeout(std::time::Duration::from_secs(5), signed_in)
+            .await
+            .expect("the sign-in must not wait");
+        held.rollback().await.expect("release");
+    }
+    let left: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM authorization_codes WHERE application_id = $1")
+            .bind(app)
+            .fetch_one(&mut fixture.raw)
+            .await
+            .expect("codes");
+    assert_eq!(
+        left, 1,
+        "the consumed code; the old one went once it was free"
+    );
+    fixture.drop_database().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_delete_waits_for_a_code_and_a_token_that_are_being_stored() {
+    let mut fixture = Fixture::new().await;
+    let app = fixture.application;
+    let session = open_session(&mut fixture.raw, MEMBER).await;
+    let mut holder = fixture.database.raw().await;
+    let mut held = holder.begin().await.expect("begin");
+    sqlx::query("SELECT 1 FROM applications WHERE id = $1 FOR SHARE")
+        .bind(app)
+        .execute(&mut *held)
+        .await
+        .expect("share");
+    sqlx::query(
+        "INSERT INTO refresh_tokens (token_hash, account_id, application_id, session_id, scope) \
+         VALUES ($1, $2, $3, $4, 'openid offline_access')",
+    )
+    .bind(refresh_hash().as_slice())
+    .bind(MEMBER)
+    .bind(app)
+    .bind(session.id)
+    .execute(&mut *held)
+    .await
+    .expect("token");
+    sqlx::query(
+        "INSERT INTO authorization_codes (code_hash, account_id, application_id, session_id, \
+         callback, code_challenge, scope) \
+         VALUES ($1, $2, $3, $4, 'https://test.invalid/cb', sha256('x'), 'openid')",
+    )
+    .bind(hash(TokenPurpose::AuthorizationCode).as_slice())
+    .bind(MEMBER)
+    .bind(app)
+    .bind(session.id)
+    .execute(&mut *held)
+    .await
+    .expect("code");
+    let (store, acting) = (fixture.store.clone(), fixture.acting.clone());
+    let delete = tokio::spawn(async move { store.delete_application(&acting, app).await });
+    wait_for_lock_wait(&mut fixture.raw).await;
+    held.commit().await.expect("commit");
+    assert_eq!(delete.await.expect("join"), Ok(Ok(())));
+    assert_eq!(fixture.tokens().await, 0);
+    let codes = common::count(&mut fixture.raw, "authorization_codes").await;
+    assert_eq!(codes, 0);
+    drop(holder);
+    fixture.drop_database().await;
+}
+
+/// Thirty expired codes and thirty tokens of a day-old session of MEMBER, inserted in mixed order.
+async fn old_rows(raw: &mut PgConnection, application: Uuid, session: Uuid) {
+    for statement in [
+        "INSERT INTO authorization_codes (code_hash, account_id, application_id, session_id, \
+         callback, code_challenge, scope, decided_at) \
+         SELECT sha256(gen_random_uuid()::text::bytea), $1, $2, $3, 'https://test.invalid/cb', \
+         sha256('x'), 'openid', clock_timestamp() - interval '1 hour' FROM generate_series(1, 30)",
+        "INSERT INTO refresh_tokens (token_hash, account_id, application_id, session_id, scope) \
+         SELECT sha256(gen_random_uuid()::text::bytea), $1, $2, $3, 'openid offline_access' \
+         FROM generate_series(1, 30)",
+    ] {
+        sqlx::query(statement)
+            .bind(MEMBER)
+            .bind(application)
+            .bind(session)
+            .execute(&mut *raw)
+            .await
+            .expect("old rows");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_delete_against_exchanges_renewals_and_sign_ins_never_fails_as_a_dependency() {
+    let mut fixture = Fixture::new().await;
+    let other = fixture.other_application;
+    let added = fixture
+        .store
+        .add_application_group(&fixture.acting, other, fixture.group)
+        .await;
+    assert_eq!(added, Ok(Ok(true)));
+    for round in 0..20 {
+        let name = ApplicationName::parse(&format!("test-round-{round}")).expect("name");
+        let callbacks = Callbacks::parse(&[CALLBACK]).expect("callbacks");
+        let registered = fixture
+            .store
+            .register_application(
+                &fixture.acting,
+                &name,
+                &callbacks,
+                &Default::default(),
+                &[7; 32],
+            )
+            .await;
+        let app = registered.expect("register").expect("accepted").id;
+        let added = fixture
+            .store
+            .add_application_group(&fixture.acting, app, fixture.group)
+            .await;
+        assert_eq!(added, Ok(Ok(true)));
+        let session = open_session(&mut fixture.raw, MEMBER).await;
+        let code = fixture.code_for(&session, app).await;
+        let spare = fixture.code_for(&session, app).await;
+        let token = fixture.refresh_of(&spare, app).await;
+        let old = open_session(&mut fixture.raw, MEMBER).await;
+        fixture.age_session(old.id, 172_800.0, 0.0).await;
+        old_rows(&mut fixture.raw, app, old.id).await;
+
+        let barrier = std::sync::Arc::new(tokio::sync::Barrier::new(4));
+        let (store, acting, start) = (
+            fixture.store.clone(),
+            fixture.acting.clone(),
+            barrier.clone(),
+        );
+        let delete = tokio::spawn(async move {
+            start.wait().await;
+            store.delete_application(&acting, app).await
+        });
+        let (store, start) = (fixture.store.clone(), barrier.clone());
+        let exchange = tokio::spawn(async move {
+            start.wait().await;
+            store
+                .exchange_code(app, Some(&code.hash), &request(), &refresh_hash())
+                .await
+        });
+        let (store, start) = (fixture.store.clone(), barrier.clone());
+        let renewal = tokio::spawn(async move {
+            start.wait().await;
+            store.renew(app, Some(&token.hash), None).await
+        });
+        let signed_in = async {
+            barrier.wait().await;
+            fixture.code_for(&session, other).await;
+        };
+        signed_in.await;
+        assert_eq!(delete.await.expect("join"), Ok(Ok(())), "round {round}");
+        for outcome in [exchange.await, renewal.await] {
+            let outcome = outcome.expect("join");
+            assert!(
+                matches!(outcome, Ok(ExchangeDecision::Granted(_)))
+                    || outcome == gone(Some(MEMBER))
+                    || outcome == gone(None),
+                "round {round}: {outcome:?}"
+            );
+        }
+        let left: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM authorization_codes WHERE application_id = $1) \
+             + (SELECT count(*) FROM refresh_tokens WHERE application_id = $1)",
+        )
+        .bind(app)
+        .fetch_one(&mut fixture.raw)
+        .await
+        .expect("rows");
+        assert_eq!(left, 0, "round {round}");
+        let last: String = sqlx::query_scalar(
+            "SELECT operation FROM audit_events WHERE application_id = $1 \
+             ORDER BY id DESC LIMIT 1",
+        )
+        .bind(app)
+        .fetch_one(&mut fixture.raw)
+        .await
+        .expect("last event");
+        assert_eq!(last, "application_delete", "round {round}");
+    }
+    fixture.drop_database().await;
+}
+
+/// The token events of the application and its delete, oldest first.
+async fn ends_of(raw: &mut PgConnection, application: Uuid) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT operation FROM audit_events WHERE application_id = $1 \
+         AND operation IN ('token_exchange', 'token_renewal', 'application_delete') ORDER BY id",
+    )
+    .bind(application)
+    .fetch_all(raw)
+    .await
+    .expect("events")
+}
+
+/// Fails unless some transaction holds a lock on the application row.
+async fn assert_held(raw: &mut PgConnection, application: Uuid) {
+    let free = sqlx::query("SELECT 1 FROM applications WHERE id = $1 FOR UPDATE NOWAIT")
+        .bind(application)
+        .execute(raw)
+        .await;
+    assert!(free.is_err(), "nothing holds the application");
+}
+
+/// Holds back every new security event until `COMMIT`.
+async fn hold_events(mut conn: PgConnection) -> PgConnection {
+    execute(&mut conn, "BEGIN").await;
+    execute(&mut conn, "LOCK TABLE audit_events IN SHARE MODE").await;
+    conn
+}
+
+/// The delete starts while the refusal of a used-up exchange is about to be written. With the code of
+/// the administrator, the same account refuses and deletes.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_delete_waits_for_a_refused_exchange_and_never_deadlocks_with_it() {
+    for owner in [ADMIN, MEMBER] {
+        let mut fixture = Fixture::new().await;
+        let app = fixture.application;
+        if owner == ADMIN {
+            let added = fixture
+                .store
+                .add_group_member(&fixture.acting, fixture.group, ADMIN)
+                .await;
+            assert_eq!(added, Ok(Ok(true)));
+        }
+        let session = open_session(&mut fixture.raw, owner).await;
+        let code = fixture.code_for(&session, app).await;
+        let wrong = TokenRequest {
+            challenge: [0; 32],
+            ..request()
+        };
+        // Stops the exchange in its first transaction, so that the lock on the events queues
+        // behind it and is granted by its rollback, ahead of the refusal.
+        let mut codes = fixture.database.raw().await;
+        let mut codes_held = codes.begin().await.expect("begin");
+        execute(
+            &mut codes_held,
+            "LOCK TABLE authorization_codes IN EXCLUSIVE MODE",
+        )
+        .await;
+        let store = fixture.store.clone();
+        let exchange = tokio::spawn(async move {
+            store
+                .exchange_code(app, Some(&code.hash), &wrong, &refresh_hash())
+                .await
+        });
+        wait_for_lock_wait(&mut fixture.raw).await;
+        let events = tokio::spawn(hold_events(fixture.database.raw().await));
+        wait_for_two_lock_waits(&mut fixture.raw).await;
+        codes_held.rollback().await.expect("release codes");
+        let mut events = events.await.expect("join");
+        wait_for_lock_wait(&mut fixture.raw).await;
+        assert_held(&mut fixture.raw, app).await;
+
+        let (store, acting) = (fixture.store.clone(), fixture.acting.clone());
+        let delete = tokio::spawn(async move { store.delete_application(&acting, app).await });
+        wait_for_two_lock_waits(&mut fixture.raw).await;
+        execute(&mut events, "COMMIT").await;
+        let expected = refused(Some(owner), ExchangeRejection::VerifierMismatch);
+        assert_eq!(exchange.await.expect("join"), expected, "{owner}");
+        assert_eq!(delete.await.expect("join"), Ok(Ok(())), "{owner}");
+        let ends = ends_of(&mut fixture.raw, app).await;
+        assert_eq!(ends, ["token_exchange", "application_delete"]);
+        drop((codes, events));
+        fixture.drop_database().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_delete_waits_for_a_refused_renewal() {
+    let mut fixture = Fixture::new().await;
+    let app = fixture.application;
+    let token = fixture.refresh().await;
+    sqlx::query("UPDATE sso_sessions SET ended_at = clock_timestamp() WHERE id = $1")
+        .bind(token.session)
+        .execute(&mut fixture.raw)
+        .await
+        .expect("end");
+    let mut events = hold_events(fixture.database.raw().await).await;
+    let store = fixture.store.clone();
+    let renewal = tokio::spawn(async move { store.renew(app, Some(&token.hash), None).await });
+    wait_for_lock_wait(&mut fixture.raw).await;
+    assert_held(&mut fixture.raw, app).await;
+    let (store, acting) = (fixture.store.clone(), fixture.acting.clone());
+    let delete = tokio::spawn(async move { store.delete_application(&acting, app).await });
+    wait_for_two_lock_waits(&mut fixture.raw).await;
+    execute(&mut events, "COMMIT").await;
+    assert_eq!(renewal.await.expect("join"), no_renewal(ENDED));
+    assert_eq!(delete.await.expect("join"), Ok(Ok(())));
+    // The first is the exchange that gave the token.
+    let ends = ends_of(&mut fixture.raw, app).await;
+    assert_eq!(
+        ends,
+        ["token_exchange", "token_renewal", "application_delete"]
+    );
+    drop(events);
     fixture.drop_database().await;
 }

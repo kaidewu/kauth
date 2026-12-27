@@ -41,11 +41,20 @@
         <p class="scale"><time id="trace-from"></time> <time id="trace-to"></time></p>
         <p id="trace-count"></p>
       </section>
-      <div class="field">
-        <label for="operation">Operation</label>
-        <select id="operation" autocomplete="off" disabled>
-          <option value="">All events</option>
-        </select>
+      <div class="filters">
+        <div class="field">
+          <label for="subject">Person, group or application</label>
+          <select id="subject" autocomplete="off" aria-describedby="subject-note" disabled>
+            <option value="">All</option>
+          </select>
+          <p id="subject-note" aria-live="polite"></p>
+        </div>
+        <div class="field">
+          <label for="operation">Operation</label>
+          <select id="operation" autocomplete="off" disabled>
+            <option value="">All events</option>
+          </select>
+        </div>
       </div>
       <ol id="events" class="trail"></ol>
       <div><button id="older" type="button" hidden>Load older events</button></div>

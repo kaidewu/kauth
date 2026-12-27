@@ -111,6 +111,6 @@ mod tests {
 
     #[test]
     fn migrator_embeds_every_migration() {
-        assert_eq!(MIGRATOR.iter().count(), 18);
+        assert_eq!(MIGRATOR.iter().count(), 24);
     }
 }

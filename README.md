@@ -16,14 +16,18 @@ installs on any Kubernetes cluster with Helm.
   no fallback codes.
 - **Accounts created by an administrator.** There is no public registration. A new user gets a
   one-time code, valid for ten minutes, to register a passkey. The first administrator gets one at
-  installation.
+  installation. Accounts are disabled, not deleted. A reactivated account returns with its passkeys, groups,
+  email and role, or as pending if it has no passkey. Its old sessions stay ended. After a lost device,
+  reactivate it and then use Recover.
 - **Access by group.** A person enters an application only through a group it allows. Administrators
-  get no exception.
+  get no exception. A group can be deleted only when no application allows it. That removes its
+  memberships, not the accounts, and cannot be undone.
 - **Several administrators.** An administrator can give the role to other accounts and remove it. The
   first one always keeps it, because recovery from the command line needs that account.
 - **OpenID Connect.** Authorization code flow with PKCE S256, signed ID tokens and renewal, for applications
   that have a backend, such as [Grafana, Argo CD and Home Assistant](#grafana-argo-cd-and-home-assistant).
 - **A console** for accounts, groups, applications, sessions and security events, in light and dark.
+  Security events are deleted one year (365 days) after they happen. There is no setting for this.
 - **A management API**, described at `/api/v1/openapi.json`.
 
 It does not do social login, SAML, LDAP, user self-registration or a proxy for
@@ -135,8 +139,8 @@ All the settings are in [`values.yaml`](deploy/helm/kauth/values.yaml).
 
 ## Connect an application
 
-1. In the console, register the application with its exact HTTPS callback address. The client secret is
-   shown once.
+1. In the console, register the application with its exact HTTPS callback address and, if it will
+   [sign out of Kauth](#sign-out), its sign-out addresses. The client secret is shown once.
 2. Allow at least one group. Until then, nobody can enter.
 3. In the application's backend, use any OpenID Connect library with these settings:
 
@@ -189,17 +193,53 @@ All the settings are in [`values.yaml`](deploy/helm/kauth/values.yaml).
    - Renew only while the person is using the application, never on a timer. Each renewal keeps
      their Kauth session from going idle, including the console of an administrator. On a shared
      computer, sign out of Kauth before you leave.
-   - If a refresh token may have leaked together with the client secret, revoke the session in the
-     console: that is final. Removing the group or the assignment is not: the same token works again
-     if access returns while the session is live.
+
+### Sign out
+
+An application that ends its own session leaves the Kauth session open, so the next sign-in asks for no
+passkey. To close it too, the application sends the browser to the `end_session_endpoint` of the
+discovery document (OpenID Connect RP-Initiated Logout 1.0), by `GET` or `POST`.
+
+- Register its sign-out addresses in the console: up to ten, HTTPS. `post_logout_redirect_uri` must equal
+  one of them exactly. The bare address of a site can be registered with or without the final slash, and is
+  compared as registered.
+- With an `id_token_hint` of the browser's current Kauth session, even an expired one, Kauth signs out at
+  once. Otherwise it asks the person first.
+- Kauth returns the person, with the `state` it received, only to a registered address of the application
+  that `id_token_hint` or `client_id` names. It shows its own page instead when the two disagree, or when the
+  `id_token_hint` is not one Kauth signed, even if `client_id` is right. Signing out still happens.
+- Prefer `POST`. A `GET` leaves the ID token, which may hold an email, in the logs of your Ingress.
+- Other applications that renew with Kauth end within five minutes. Those with their own session, such as
+  Home Assistant, stay open: Kauth does not tell them.
+
+### Change, renew and delete
+
+- Renaming a group changes the name that applications receive in `groups`, from the next ID token. If an
+  application gives a role by the old name, change it there too.
+- An application's name, callback addresses and sign-out addresses can be edited. The client ID stays.
+  Removing a callback stops new sign-ins through it, and one in progress can still finish for up to 60
+  seconds.
+- Deleting an application cannot be undone. It removes its allowed groups, codes and refresh tokens. Its
+  own sessions last until it ends them, and tokens already issued for up to five minutes.
+- To renew a client secret, open the application in the console. The old secret stops working at once, so
+  the application fails until it has the new one, which is shown once. Refresh tokens already issued keep
+  working with the new secret.
+
+If a client secret leaks:
+
+1. Remove any callback or sign-out address that you do not recognise.
+2. Renew the secret and put the new one in the application.
+3. If refresh tokens may have leaked too, revoke the sessions of the affected people in the console,
+   because those tokens work with the new secret. Revoking is final. Removing a group is not: the same
+   token works again if access returns while the session is live.
 
 ## Grafana, Argo CD and Home Assistant
 
 > These settings come from the source code and documentation of Grafana 12.3.0, Argo CD 3.3.0 and
 > `hass-oidc-auth` 1.4.0. They have not been tested against running instances yet.
 
-For each one, register it in the console with its callback, allow the groups that may enter, and put the
-client ID and the secret in its settings. The examples use `https://auth.example.com` for Kauth. Its group
+For each one, register it in the console with its callback and, where given, its sign-out address, allow the
+groups that may enter, and put the client ID and the secret in its settings. The examples use `https://auth.example.com` for Kauth. Its group
 names are lowercase, so write them the same way in each application.
 
 | | Grafana | Argo CD | Home Assistant |
@@ -208,6 +248,7 @@ names are lowercase, so write them the same way in each application.
 | Shows the person as | Username | Email, or the `sub` identifier without one | Username |
 | Applies a change of groups | At the next sign-in | At the next renewal | Never, after the first sign-in |
 | Closes after losing access | Within 5 minutes | Within 5 minutes | It does not. Only new sign-ins stop |
+| Its sign-out closes Kauth too | With the setting below | With the setting below | No |
 
 ### Grafana
 
@@ -229,7 +270,13 @@ use_pkce = true
 use_refresh_token = true
 login_attribute_path = preferred_username
 role_attribute_path = contains(groups[*], 'grafana-admins') && 'Admin' || 'Viewer'
+signout_redirect_url = https://auth.example.com/oidc/logout?client_id=<client ID>&post_logout_redirect_uri=https%3A%2F%2Fgrafana.example.com%2Flogin
 ```
+
+Sign-out address: `https://grafana.example.com/login`.
+
+- Grafana adds `id_token_hint` while its token is still valid. Without it, Kauth asks before it signs out.
+  It sends the request by `GET`, so the ID token reaches your Ingress logs.
 
 - Leave `api_url` empty: the claims are in the ID token, and UserInfo only returns `sub`.
 - Without an email on the account, Grafana refuses the sign-in.
@@ -262,6 +309,7 @@ data:
     requestedScopes: ["openid", "profile", "email", "groups", "offline_access"]
     enablePKCEAuthentication: true
     refreshTokenThreshold: 4m
+    logoutURL: https://auth.example.com/oidc/logout?id_token_hint={{token}}&post_logout_redirect_uri={{logoutRedirectURL}}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -276,6 +324,9 @@ data:
     g, argocd-admins, role:admin
 ```
 
+- Sign-out address: `https://argocd.example.com`, without a final slash. Argo CD sends the request by
+  `GET`, so the ID token reaches your Ingress logs. If its token has already expired when you sign out, it
+  does not go to Kauth, and the Kauth session stays open.
 - `refreshTokenThreshold` must be above zero and below five minutes. Its default is zero, which never renews.
 - Argo CD renews only when it receives a request during the last minutes of the token, four with this
   setting. After five minutes without any, the person signs in again, without the passkey while their Kauth
@@ -305,6 +356,8 @@ auth_oidc:
   Home Assistant.
 - Home Assistant keeps its own session and does not ask Kauth again. To put someone out, remove the group in
   Kauth and also the person in Home Assistant.
+- Signing out of Home Assistant cannot sign out of Kauth: the integration has no setting for it. On a shared
+  computer, also open `https://auth.example.com/oidc/logout`, where Kauth asks and then signs you out.
 - Behind a proxy that does not send `X-Forwarded-Proto`, add `force_https: true` under `features`.
 - Leave `automatic_user_linking` off, or turn it on only while you link the people you already have: it links
   by username, and a username can go to another person.
@@ -322,7 +375,8 @@ scripts/check.sh --full   # also the tests with PostgreSQL, Redis and Google Chr
 
 `--full` needs Docker and Google Chrome. It starts its own PostgreSQL and Redis and removes them at the
 end. The GitHub workflow only builds the image and runs no tests, so run it before you tag a release.
-[`examples/web-client`](examples/web-client) is a small application that signs in with Kauth.
+[`examples/web-client`](examples/web-client) is a small application that signs in with Kauth. Its
+sign-out address is its `PUBLIC_URL` with the final slash.
 
 Changes and release steps are in [`CHANGELOG.md`](CHANGELOG.md).
 

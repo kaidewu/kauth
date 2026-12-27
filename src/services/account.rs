@@ -1,7 +1,7 @@
 use uuid::Uuid;
 
 use crate::domain::{
-    Account, AccountRejection, ActiveSession, Email, EnrollmentCode, SessionRecord, Username,
+    Account, AccountRejection, ActiveSession, Email, EnrollmentCode, Group, SessionRecord, Username,
 };
 use crate::storage::{Dependencies, DependencyError, SharedDependencies};
 
@@ -135,6 +135,38 @@ impl AccountService {
             administrator
         );
         Ok(account)
+    }
+
+    pub async fn reactivate(
+        &self,
+        actor: &ActiveSession,
+        target: Uuid,
+    ) -> Result<Account, AccountError> {
+        let account = self
+            .dependencies()?
+            .postgres
+            .reactivate_account(actor, target)
+            .await
+            .map_err(unavailable("postgres"))?
+            .map_err(|rejection| denied(rejection, actor.account_id, Some(target)))?;
+        // The role returns without a grant event, so the line says it.
+        tracing::info!(
+            event = "account_reactivated",
+            actor_id = %actor.account_id,
+            account_id = %account.id,
+            status = ?account.status,
+            administrator = account.is_administrator
+        );
+        Ok(account)
+    }
+
+    pub async fn groups(&self, actor: Uuid, target: Uuid) -> Result<Vec<Group>, AccountError> {
+        self.dependencies()?
+            .postgres
+            .account_groups(target)
+            .await
+            .map_err(unavailable("postgres"))?
+            .ok_or_else(|| denied(AccountRejection::UnknownAccount, actor, Some(target)))
     }
 
     pub async fn sessions(

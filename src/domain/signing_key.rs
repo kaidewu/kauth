@@ -73,10 +73,7 @@ impl SigningKey {
 
     /// Compact JWS over the payload bytes.
     pub fn sign(&self, payload: &[u8]) -> Result<String, SigningError> {
-        self.compact(
-            format!(r#"{{"alg":"RS256","kid":"{}"}}"#, self.kid),
-            payload,
-        )
+        self.compact(self.id_token_header(), payload)
     }
 
     /// Typed `at+jwt` (RFC 9068), so that an ID token never passes as an access token.
@@ -86,9 +83,18 @@ impl SigningKey {
 
     /// The payload of an access token this key signed. Expiry and claims are the caller's.
     pub fn verify_access_token(&self, token: &str) -> Option<Vec<u8>> {
+        self.verify(token, &self.access_token_header())
+    }
+
+    /// The payload of an ID token this key signed. Expiry and claims are the caller's.
+    pub fn verify_id_token(&self, token: &str) -> Option<Vec<u8>> {
+        self.verify(token, &self.id_token_header())
+    }
+
+    fn verify(&self, token: &str, expected: &str) -> Option<Vec<u8>> {
         let (input, signature) = token.rsplit_once('.')?;
         let (header, payload) = input.split_once('.')?;
-        if header != URL_SAFE_NO_PAD.encode(self.access_token_header()) {
+        if header != URL_SAFE_NO_PAD.encode(expected) {
             return None;
         }
         let signature = URL_SAFE_NO_PAD.decode(signature).ok()?;
@@ -100,6 +106,10 @@ impl SigningKey {
 
     fn access_token_header(&self) -> String {
         format!(r#"{{"alg":"RS256","kid":"{}","typ":"at+jwt"}}"#, self.kid)
+    }
+
+    fn id_token_header(&self) -> String {
+        format!(r#"{{"alg":"RS256","kid":"{}"}}"#, self.kid)
     }
 
     fn compact(&self, header: String, payload: &[u8]) -> Result<String, SigningError> {
@@ -213,6 +223,34 @@ mod tests {
         let tampered = format!("{input}x.{signature}");
         for refused in [id_token.as_str(), &other, &tampered, "a.b.c", ""] {
             assert_eq!(key.verify_access_token(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn only_its_own_untouched_id_tokens_verify() {
+        let key = load(signing_key_pem());
+        let token = key.sign(b"payload").expect("sign");
+        assert_eq!(key.verify_id_token(&token), Some(b"payload".to_vec()));
+        let access = key.sign_access_token(b"payload").expect("sign");
+        let other = load(&rsa_pem(2048)).sign(b"payload").expect("sign");
+        let (input, signature) = token.rsplit_once('.').expect("compact form");
+        let (header, payload) = input.split_once('.').expect("compact form");
+        let tampered = format!("{input}x.{signature}");
+        let none = URL_SAFE_NO_PAD.encode(r#"{"alg":"none"}"#);
+        let unsigned = format!("{none}.{payload}.");
+        let hs256 = URL_SAFE_NO_PAD.encode(format!(r#"{{"alg":"HS256","kid":"{}"}}"#, key.kid()));
+        let downgraded = format!("{hs256}.{payload}.{signature}");
+        let stripped = format!("{header}.{payload}.");
+        for refused in [
+            access.as_str(),
+            &other,
+            &tampered,
+            &unsigned,
+            &downgraded,
+            &stripped,
+            "",
+        ] {
+            assert_eq!(key.verify_id_token(refused), None, "{refused}");
         }
     }
 

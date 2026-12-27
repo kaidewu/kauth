@@ -50,6 +50,8 @@ function setup(...replies: (Response | Error)[]) {
     openEmail: vi.fn(),
     showEmailMessage: vi.fn(),
     emailOpen: vi.fn(() => true),
+    openReactivation: vi.fn(),
+    showReactivation: vi.fn(),
     showSessions: vi.fn(),
     focusRecord: vi.fn(),
   };
@@ -274,6 +276,7 @@ describe("closing the panel", () => {
     ["new code", (page: Page) => page.flow.reissue(member.id)],
     ["rename", (page: Page) => page.flow.rename(member.id, "test-renamed")],
     ["disable", (page: Page) => page.flow.disable(member.id)],
+    ["reactivate", (page: Page) => page.flow.reactivate(member.id)],
     ["recover", (page: Page) => page.flow.recover(member.id)],
     ["load", (page: Page) => page.flow.load()],
     ["pagehide", (page: Page) => page.flow.hidden()],

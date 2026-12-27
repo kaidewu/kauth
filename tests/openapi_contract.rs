@@ -16,8 +16,9 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 const SESSION: &str = "/api/v1/session";
-const UNDOCUMENTED: [&str; 5] = [
+const UNDOCUMENTED: [&str; 6] = [
     "/api/v1/openapi.json",
+    "/api/v1/sign-out",
     "/api/v1/sign-in/options",
     "/api/v1/sign-in/credential",
     "/api/v1/enrollment/options",

@@ -14,6 +14,29 @@ A change to the chart alone raises only `version` in `Chart.yaml`: no new applic
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-27
+
+### Changed
+
+- **Version 0.3.0 does not start on a database that this version has used.** Back it up before you upgrade.
+- **Security events are deleted 365 days after they happened**, also the older ones at the first start.
+
+### Added
+
+- Rename and delete groups. A group that an application allows cannot be deleted. Events of a deleted group
+  keep its last name.
+- Edit the name and callback addresses of an application, and renew its client secret.
+- Delete applications. Their events keep the last name.
+- Reactivate disabled accounts. The management API returns the groups of an account.
+- Filter security events by a person, a group or an application.
+- Applications can sign a person out of Kauth (OpenID Connect RP-Initiated Logout), and return them to a
+  registered sign-out address.
+
+### Fixed
+
+- The main button stays readable while it is pressed, and text fields keep a focus mark in forced colors.
+- Screen readers hear how many security events a filter shows.
+
 ## [0.3.0] - 2026-12-27
 
 ### Added

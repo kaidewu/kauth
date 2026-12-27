@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Kauth management API",
-    "version": "0.3.0",
+    "version": "0.4.0",
     "description": "Account, group and application management and security event review. Every operation is for administrators, except the two on the session. A request that exceeds the time limit is answered 408, and a body declared larger than 16 KiB is answered 413; neither uses ErrorResponse."
   },
   "security": [{ "sessionCookie": [] }],
@@ -43,7 +43,7 @@
       "get": {
         "operationId": "listAuditEvents",
         "summary": "List security events, newest first, in pages of 50",
-        "description": "Names are the current names, not those at the time of the event. Access events (application_access, token_exchange) can be frequent. token_renewal holds only refusals: one for each refresh token and reason, and one an hour for unknown tokens of an application. Reading is not audited.",
+        "description": "Names are the current names, not those at the time of the event; a deleted group or application shows its last name, with group_deleted or application_deleted true. Access events (application_access, token_exchange) can be frequent. token_renewal holds only refusals: one for each refresh token and reason, and one an hour for unknown tokens of an application. Events are deleted 365 days after they happened. Reading is not audited.",
         "parameters": [
           {
             "name": "before",
@@ -58,6 +58,27 @@
             "required": false,
             "description": "Only events of this operation.",
             "schema": { "$ref": "#/components/schemas/AuditOperation" }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "description": "Only events in which this account acted or was affected. At most one of `account_id`, `group_id` and `application_id`.",
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "group_id",
+            "in": "query",
+            "required": false,
+            "description": "Only events of this group, also one already deleted. At most one of `account_id`, `group_id` and `application_id`.",
+            "schema": { "type": "string", "format": "uuid" }
+          },
+          {
+            "name": "application_id",
+            "in": "query",
+            "required": false,
+            "description": "Only events of this application, also one already deleted. At most one of `account_id`, `group_id` and `application_id`.",
+            "schema": { "type": "string", "format": "uuid" }
           }
         ],
         "responses": {
@@ -191,7 +212,7 @@
       "post": {
         "operationId": "disableAccount",
         "summary": "Disable an account",
-        "description": "Ends all sessions of the account and stops its sign-in and enrollment. It cannot be undone through this API. Repeating it on a disabled account succeeds. Any request body is ignored.",
+        "description": "Ends all sessions of the account and stops its sign-in and enrollment. Repeating it on a disabled account succeeds. Any request body is ignored.",
         "parameters": [
           { "$ref": "#/components/parameters/Origin" },
           {
@@ -213,6 +234,64 @@
           "403": { "$ref": "#/components/responses/Forbidden" },
           "404": { "$ref": "#/components/responses/NotFound" },
           "409": { "$ref": "#/components/responses/AccountNotDisableable" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/reactivate": {
+      "post": {
+        "operationId": "reactivateAccount",
+        "summary": "Reactivate a disabled account",
+        "description": "The account returns with its passkeys, groups, email and role: active with a passkey, pending without one. Sessions and tokens from before stay ended. A one-time code issued before stops working. An account that is not disabled is returned unchanged and leaves no event; a code already issued for it keeps working. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The account.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/AccountResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/accounts/{account_id}/groups": {
+      "get": {
+        "operationId": "listAccountGroups",
+        "summary": "List the groups of an account, ordered by name",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The groups the account is in. It may be in none.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/GroupListResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
           "500": { "$ref": "#/components/responses/Internal" },
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
@@ -479,6 +558,78 @@
         }
       }
     },
+    "/api/v1/groups/{group_id}": {
+      "patch": {
+        "operationId": "renameGroup",
+        "summary": "Rename a group",
+        "description": "Members and allowed applications are kept. The next ID token has the new name in the groups claim. The name it already has, also in another case, succeeds and is not audited.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/GroupId" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/RenameGroupRequest" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The group with its name.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/GroupResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/GroupNameTaken" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteGroup",
+        "summary": "Delete a group that no application allows",
+        "description": "Its memberships are removed and its accounts stay. Security events keep its last name. Deleting it again answers 404. Any request body is ignored.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/GroupId" }
+        ],
+        "responses": {
+          "204": { "description": "The group is deleted." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/GroupInUse" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/groups/{group_id}/applications": {
+      "get": {
+        "operationId": "listGroupApplications",
+        "summary": "List the applications that allow a group, ordered by name",
+        "parameters": [{ "$ref": "#/components/parameters/GroupId" }],
+        "responses": {
+          "200": {
+            "description": "The applications. It may be empty. Client secrets are never included.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApplicationListResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
     "/api/v1/groups/{group_id}/members": {
       "get": {
         "operationId": "listGroupMembers",
@@ -572,7 +723,7 @@
       "post": {
         "operationId": "registerApplication",
         "summary": "Register a confidential web application",
-        "description": "Each callback is compared byte for byte later, so it is stored as sent and never rewritten. It must be an https URL of at most 512 bytes, without '*', username, password or fragment, written in canonical form (lowercase scheme and host, no default port, no dot segments, and a path of at least '/'). http is always refused, also for localhost. Other ports, IP addresses and a query string are allowed. Name and callbacks cannot be changed later. Registration alone grants nobody access.",
+        "description": "Each callback is compared byte for byte later, so it is stored as sent and never rewritten. It must be an https URL of at most 512 bytes, without '*', username, password or fragment, written in canonical form (lowercase scheme and host, no default port, no dot segments, and a path of at least '/'). http is always refused, also for localhost. Other ports, IP addresses and a query string are allowed. A sign-out address follows the same rule, and may also be the bare address of a site, without the path '/'. Registration alone grants nobody access.",
         "parameters": [{ "$ref": "#/components/parameters/Origin" }],
         "requestBody": {
           "required": true,
@@ -591,6 +742,72 @@
           "401": { "$ref": "#/components/responses/Unauthenticated" },
           "403": { "$ref": "#/components/responses/Forbidden" },
           "409": { "$ref": "#/components/responses/ApplicationNameTaken" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/applications/{client_id}": {
+      "put": {
+        "operationId": "editApplication",
+        "summary": "Replace the name, the callbacks and the sign-out addresses of an application",
+        "description": "All three fields are required and replace what the application has. The client ID, the client secret and the allowed groups are kept. Callbacks and sign-out addresses follow the rules of registerApplication. A removed callback gets no new code; a code already issued for it works for its remaining 60 seconds. The values it already has, in the same order, succeed and are not audited.",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }, { "$ref": "#/components/parameters/ClientId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/EditApplicationRequest" } }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The application with its new values.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApplicationResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ApplicationNameTaken" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteApplication",
+        "summary": "Delete an application",
+        "description": "Its allowed groups, codes and refresh tokens are deleted with it; the groups stay. Requests of its client are then refused as for an unknown client. ID tokens already issued work until they expire. Security events keep its last name. Deleting it again answers 404. Any request body is ignored.",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }, { "$ref": "#/components/parameters/ClientId" }],
+        "responses": {
+          "204": { "description": "The application is deleted." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/applications/{client_id}/secret": {
+      "post": {
+        "operationId": "renewApplicationSecret",
+        "summary": "Replace the client secret of an application",
+        "description": "The old secret stops working at once. Codes and refresh tokens are kept and need the new secret. Each request makes another secret. Any request body is ignored.",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }, { "$ref": "#/components/parameters/ClientId" }],
+        "responses": {
+          "200": {
+            "description": "The application and its new client secret. The secret is not readable again.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ApplicationRegistrationResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
           "500": { "$ref": "#/components/responses/Internal" },
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
@@ -774,6 +991,13 @@
           "properties": { "error": { "enum": ["group_name_taken"] } }
         } } }
       },
+      "GroupInUse": {
+        "description": "An application allows the group.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["group_in_use"] } }
+        } } }
+      },
       "ApplicationNameTaken": {
         "description": "An application already has this name.",
         "content": { "application/json": { "schema": {
@@ -809,7 +1033,7 @@
               "username_taken", "email_taken", "account_not_pending", "cannot_disable_self",
               "account_not_recoverable", "account_not_active", "cannot_remove_own_role",
               "initial_administrator_protected", "group_name_taken", "application_name_taken",
-              "internal", "unavailable"
+              "group_in_use", "internal", "unavailable"
             ]
           }
         }
@@ -832,7 +1056,8 @@
           "group_create", "group_member_add", "group_member_remove", "application_register",
           "application_group_add", "application_group_remove", "application_access",
           "token_exchange", "administrator_grant", "administrator_revoke", "account_email_change",
-          "token_renewal"
+          "token_renewal", "group_rename", "group_delete", "application_edit",
+          "application_secret_renew", "application_delete", "account_reactivate"
         ]
       },
       "AuditEventResponse": {
@@ -841,7 +1066,8 @@
         "required": [
           "id", "occurred_at", "operation", "outcome", "reason", "actor_kind", "actor_id",
           "actor_username", "target_account_id", "target_username", "group_id", "group_name",
-          "application_id", "application_name", "passkey_id", "session_id"
+          "group_deleted", "application_id", "application_name",
+          "application_deleted", "passkey_id", "session_id"
         ],
         "properties": {
           "id": { "type": "integer", "description": "The page cursor." },
@@ -855,9 +1081,11 @@
           "target_account_id": { "type": ["string", "null"], "format": "uuid" },
           "target_username": { "type": ["string", "null"] },
           "group_id": { "type": ["string", "null"], "format": "uuid" },
-          "group_name": { "type": ["string", "null"] },
+          "group_name": { "type": ["string", "null"], "description": "The last name, for a deleted group." },
+          "group_deleted": { "type": "boolean", "description": "False for an event without a group." },
           "application_id": { "type": ["string", "null"], "format": "uuid" },
-          "application_name": { "type": ["string", "null"] },
+          "application_name": { "type": ["string", "null"], "description": "The last name, for a deleted application." },
+          "application_deleted": { "type": "boolean", "description": "False for an event without an application." },
           "passkey_id": { "type": ["string", "null"], "format": "uuid", "description": "A reference, not a credential." },
           "session_id": { "type": ["string", "null"], "format": "uuid", "description": "A reference, not a credential." }
         }
@@ -994,6 +1222,18 @@
           }
         }
       },
+      "RenameGroupRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Normalized and validated as in CreateGroupRequest, and not used by another group.",
+            "examples": ["test-renamed"]
+          }
+        }
+      },
       "GroupResponse": {
         "type": "object",
         "additionalProperties": false,
@@ -1034,13 +1274,43 @@
             "description": "1 to 10 distinct HTTPS callbacks, each at most 512 bytes, following the rule of the operation.",
             "items": { "type": "string", "format": "uri" },
             "examples": [["https://app-one.kauth.test/callback"]]
+          },
+          "sign_out_addresses": {
+            "type": "array",
+            "description": "Optional. 0 to 10 distinct addresses for after sign-out, following the rule of the operation.",
+            "items": { "type": "string", "format": "uri" },
+            "examples": [["https://app-one.kauth.test"]]
+          }
+        }
+      },
+      "EditApplicationRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "callbacks", "sign_out_addresses"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Normalized and validated as a username in CreateAccountRequest, and not used by another application.",
+            "examples": ["test-wiki"]
+          },
+          "callbacks": {
+            "type": "array",
+            "description": "1 to 10 distinct HTTPS callbacks, each at most 512 bytes, following the rule of registerApplication. The order is kept.",
+            "items": { "type": "string", "format": "uri" },
+            "examples": [["https://app-one.kauth.test/callback"]]
+          },
+          "sign_out_addresses": {
+            "type": "array",
+            "description": "0 to 10 distinct addresses the application may receive people at after sign-out, following the rule of registerApplication. The order is kept.",
+            "items": { "type": "string", "format": "uri" },
+            "examples": [["https://app-one.kauth.test"]]
           }
         }
       },
       "ApplicationResponse": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["client_id", "name", "callbacks"],
+        "required": ["client_id", "name", "callbacks", "sign_out_addresses"],
         "properties": {
           "client_id": { "type": "string", "format": "uuid", "examples": ["00000000-0000-0000-0000-000000000005"] },
           "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9._-]{2,63}$", "examples": ["test-wiki"] },
@@ -1048,6 +1318,11 @@
             "type": "array",
             "items": { "type": "string", "format": "uri" },
             "examples": [["https://app-one.kauth.test/callback"]]
+          },
+          "sign_out_addresses": {
+            "type": "array",
+            "items": { "type": "string", "format": "uri" },
+            "examples": [["https://app-one.kauth.test"]]
           }
         }
       },

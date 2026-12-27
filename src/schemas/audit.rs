@@ -18,8 +18,10 @@ pub struct AuditEventResponse {
     pub target_username: Option<String>,
     pub group_id: Option<Uuid>,
     pub group_name: Option<String>,
+    pub group_deleted: bool,
     pub application_id: Option<Uuid>,
     pub application_name: Option<String>,
+    pub application_deleted: bool,
     pub passkey_id: Option<Uuid>,
     pub session_id: Option<Uuid>,
 }
@@ -39,8 +41,10 @@ impl From<AuditRecord> for AuditEventResponse {
             target_username: record.target_username,
             group_id: record.group_id,
             group_name: record.group_name,
+            group_deleted: record.group_deleted,
             application_id: record.application_id,
             application_name: record.application_name,
+            application_deleted: record.application_deleted,
             passkey_id: record.passkey_id,
             session_id: record.session_id,
         }

@@ -1,17 +1,18 @@
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::access::check_access;
+use super::access::{application_remains, check_access};
 use super::account::lock_account;
 use super::session::{is_live, record_use};
 use super::{DependencyError, ExchangeDecision, PostgresStore, audit};
 use crate::domain::{
-    APPLICATION_ACCESS_SECS, AccountStatus, AuditActor, AuditEvent, AuditOperation, AuditOutcome,
-    AuditReason, IdentityGrant, REFRESH_TOKEN_KEPT_SECS, RenewalRejection, Scopes,
+    APPLICATION_ACCESS_SECS, AccessDenial, AccountStatus, AuditActor, AuditEvent, AuditOperation,
+    AuditOutcome, AuditReason, IdentityGrant, REFRESH_TOKEN_KEPT_SECS, RenewalRejection, Scopes,
     UNKNOWN_TOKEN_EVENT_SECS,
 };
 
-// Every write to a token row happens under the lock of its account.
+// Every write to a token row happens under the lock of its account, except the delete of its
+// application, which holds the application instead.
 
 pub(super) async fn store_token(
     conn: &mut PgConnection,
@@ -35,15 +36,18 @@ pub(super) async fn store_token(
     Ok(())
 }
 
-/// One account only: a global delete could deadlock with another one.
+/// One account only: a global delete could deadlock with another one. Skips locked rows: only the
+/// delete of an application can hold them, and waiting for it could deadlock.
 pub(super) async fn delete_old_tokens(
     conn: &mut PgConnection,
     account_id: Uuid,
 ) -> Result<(), DependencyError> {
     sqlx::query(
-        "DELETE FROM refresh_tokens r USING sso_sessions s \
-         WHERE r.account_id = $1 AND s.id = r.session_id \
-         AND clock_timestamp() - s.authenticated_at >= make_interval(secs => $2)",
+        "DELETE FROM refresh_tokens WHERE token_hash IN (\
+         SELECT r.token_hash FROM refresh_tokens r JOIN sso_sessions s ON s.id = r.session_id \
+         WHERE r.account_id = $1 \
+         AND clock_timestamp() - s.authenticated_at >= make_interval(secs => $2) \
+         FOR UPDATE OF r SKIP LOCKED)",
     )
     .bind(account_id)
     .bind(f64::from(REFRESH_TOKEN_KEPT_SECS))
@@ -158,7 +162,7 @@ async fn refuse_unknown(
     mut tx: Transaction<'_, Postgres>,
     application_id: Uuid,
 ) -> Result<ExchangeDecision, DependencyError> {
-    let reason = AuditReason::Renewal(RenewalRejection::UnknownToken);
+    let mut reason = AuditReason::Renewal(RenewalRejection::UnknownToken);
     let marked = sqlx::query(
         "UPDATE applications SET unknown_token_at = clock_timestamp() \
          WHERE id = $1 AND (unknown_token_at IS NULL \
@@ -170,6 +174,16 @@ async fn refuse_unknown(
     .await?;
     if marked.rows_affected() == 1 {
         record_refusal(&mut tx, None, application_id, reason).await?;
+    } else {
+        // No `KEY SHARE` before the update above: with a delete waiting, the upgrade can deadlock.
+        let known: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM applications WHERE id = $1)")
+                .bind(application_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        if !known {
+            reason = AuditReason::Access(AccessDenial::UnknownApplication);
+        }
     }
     tx.commit().await?;
     Ok(ExchangeDecision::Refused {
@@ -178,7 +192,8 @@ async fn refuse_unknown(
     })
 }
 
-/// Audited when the reason differs from the last one audited for this token.
+/// Audited when the reason differs from the last one audited for this token. The caller holds the
+/// lock of the account.
 async fn refuse(
     mut tx: Transaction<'_, Postgres>,
     token_hash: &[u8; 32],
@@ -186,6 +201,13 @@ async fn refuse(
     application_id: Uuid,
     reason: AuditReason,
 ) -> Result<ExchangeDecision, DependencyError> {
+    if !application_remains(&mut tx, application_id).await? {
+        tx.commit().await?;
+        return Ok(ExchangeDecision::Refused {
+            account_id: Some(account_id),
+            reason: AuditReason::Access(AccessDenial::UnknownApplication),
+        });
+    }
     let marked = sqlx::query(
         "UPDATE refresh_tokens SET refused_reason = $2 \
          WHERE token_hash = $1 AND refused_reason IS DISTINCT FROM $2",

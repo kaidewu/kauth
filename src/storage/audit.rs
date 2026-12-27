@@ -2,45 +2,174 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 use super::{DependencyError, PostgresStore};
-use crate::domain::{AuditEvent, AuditOperation, AuditOutcome, AuditPage, AuditQuery, AuditRecord};
+use crate::domain::{
+    AUDIT_RETENTION, AuditEvent, AuditOperation, AuditOutcome, AuditPage, AuditQuery, AuditRecord,
+    AuditSubject,
+};
 
 const PAGE_SIZE: usize = 50;
 
 impl PostgresStore {
+    /// How many events one call of `delete_expired_events` deletes at most.
+    pub const EXPIRY_BATCH: i64 = 1000;
+
     /// Newest first, one page.
     pub async fn audit_events(&self, query: &AuditQuery) -> Result<AuditPage, DependencyError> {
-        // ponytail: a rare operation scans the primary key backwards; index (operation, id) then.
-        let mut events: Vec<AuditRecord> = sqlx::query_as(
+        let mut ids = self.page_ids(query).await?;
+        // The id beyond the page only tells that another page exists.
+        let more = ids.len() > PAGE_SIZE;
+        ids.truncate(PAGE_SIZE);
+        let next_before = ids.last().filter(|_| more).copied();
+        let events: Vec<AuditRecord> = sqlx::query_as(
             "SELECT e.id, \
              to_char(e.occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
              AS occurred_at, \
              e.operation, e.outcome, e.reason, e.actor_kind, \
              e.actor_account_id AS actor_id, actor.username AS actor_username, \
              e.target_account_id, target.username AS target_username, \
-             e.group_id, g.name AS group_name, \
-             e.application_id, a.name AS application_name, \
+             e.group_id, coalesce(g.name, dg.name) AS group_name, \
+             dg.id IS NOT NULL AS group_deleted, \
+             e.application_id, coalesce(a.name, da.name) AS application_name, \
+             da.id IS NOT NULL AS application_deleted, \
              e.passkey_id, e.session_id \
              FROM audit_events e \
              LEFT JOIN accounts actor ON actor.id = e.actor_account_id \
              LEFT JOIN accounts target ON target.id = e.target_account_id \
              LEFT JOIN groups g ON g.id = e.group_id \
+             LEFT JOIN deleted_names dg ON dg.kind = 'group' AND dg.id = e.group_id \
              LEFT JOIN applications a ON a.id = e.application_id \
-             WHERE e.id < $1 AND ($2::text IS NULL OR e.operation = $2) \
-             ORDER BY e.id DESC LIMIT 51",
+             LEFT JOIN deleted_names da ON da.kind = 'application' AND da.id = e.application_id \
+             WHERE e.id = ANY($1) ORDER BY e.id DESC",
         )
-        .bind(query.before.unwrap_or(i64::MAX))
-        .bind(query.operation.map(AuditOperation::as_str))
+        .bind(ids)
         .fetch_all(&self.pool)
         .await?;
-        // The row beyond the page only tells that another page exists.
-        let more = events.len() > PAGE_SIZE;
-        events.truncate(PAGE_SIZE);
-        let next_before = events.last().filter(|_| more).map(|event| event.id);
         Ok(AuditPage {
             events,
             next_before,
         })
     }
+
+    /// The ids of the page and one more.
+    async fn page_ids(&self, query: &AuditQuery) -> Result<Vec<i64>, DependencyError> {
+        let before = query.before.unwrap_or(i64::MAX);
+        let operation = query.operation.map(AuditOperation::as_str);
+        // Row comparisons, not `column = value`: with an equality PostgreSQL may walk the primary
+        // key and discard most of the table. In this form only the column's index gives the order.
+        // ponytail: a subject with a rare operation reads that subject's events of the year; add
+        // the operation to the index if it is slow.
+        let (sql, id) = match query.subject {
+            Some(AuditSubject::Account(id)) => (
+                "(SELECT id FROM audit_events \
+                 WHERE actor_account_id >= $2 AND (actor_account_id, id) < ($2, $1) \
+                 AND ($3::text IS NULL OR operation = $3) \
+                 ORDER BY actor_account_id DESC, id DESC LIMIT 51) \
+                 UNION \
+                 (SELECT id FROM audit_events \
+                 WHERE target_account_id >= $2 AND (target_account_id, id) < ($2, $1) \
+                 AND ($3::text IS NULL OR operation = $3) \
+                 ORDER BY target_account_id DESC, id DESC LIMIT 51) \
+                 ORDER BY id DESC LIMIT 51",
+                id,
+            ),
+            Some(AuditSubject::Group(id)) => (
+                "SELECT id FROM audit_events \
+                 WHERE group_id >= $2 AND (group_id, id) < ($2, $1) \
+                 AND ($3::text IS NULL OR operation = $3) \
+                 ORDER BY group_id DESC, id DESC LIMIT 51",
+                id,
+            ),
+            Some(AuditSubject::Application(id)) => (
+                "SELECT id FROM audit_events \
+                 WHERE application_id >= $2 AND (application_id, id) < ($2, $1) \
+                 AND ($3::text IS NULL OR operation = $3) \
+                 ORDER BY application_id DESC, id DESC LIMIT 51",
+                id,
+            ),
+            None => {
+                let ids = match operation {
+                    Some(operation) => sqlx::query_scalar(
+                        "SELECT id FROM audit_events \
+                         WHERE operation >= $2 AND (operation, id) < ($2, $1) \
+                         ORDER BY operation DESC, id DESC LIMIT 51",
+                    )
+                    .bind(before)
+                    .bind(operation),
+                    None => sqlx::query_scalar(
+                        "SELECT id FROM audit_events WHERE id < $1 ORDER BY id DESC LIMIT 51",
+                    )
+                    .bind(before),
+                };
+                return Ok(ids.fetch_all(&self.pool).await?);
+            }
+        };
+        let ids = sqlx::query_scalar(sql)
+            .bind(before)
+            .bind(id)
+            .bind(operation)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(ids)
+    }
+
+    /// Deletes one batch of the events older than the retention, oldest first.
+    pub async fn delete_expired_events(&self) -> Result<u64, DependencyError> {
+        let deleted = sqlx::query(
+            "DELETE FROM audit_events WHERE id = ANY(ARRAY(\
+             SELECT id FROM audit_events WHERE occurred_at < now() - make_interval(secs => $1) \
+             ORDER BY occurred_at LIMIT $2))",
+        )
+        .bind(AUDIT_RETENTION.as_secs_f64())
+        .bind(Self::EXPIRY_BATCH)
+        .execute(&self.pool)
+        .await?;
+        Ok(deleted.rows_affected())
+    }
+
+    /// Deletes the kept names that no event refers to any more.
+    pub async fn delete_unused_names(&self) -> Result<u64, DependencyError> {
+        let mut deleted = 0;
+        for sql in [
+            "DELETE FROM deleted_names d WHERE kind = 'group' \
+             AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.group_id = d.id)",
+            "DELETE FROM deleted_names d WHERE kind = 'application' \
+             AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.application_id = d.id)",
+        ] {
+            deleted += sqlx::query(sql).execute(&self.pool).await?.rows_affected();
+        }
+        Ok(deleted)
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum DeletedKind {
+    Group,
+    Application,
+}
+
+impl DeletedKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Group => "group",
+            Self::Application => "application",
+        }
+    }
+}
+
+/// Keeps the last name of what is being deleted, for its security events.
+pub(super) async fn keep_deleted_name(
+    conn: &mut PgConnection,
+    kind: DeletedKind,
+    id: Uuid,
+    name: &str,
+) -> Result<(), DependencyError> {
+    sqlx::query("INSERT INTO deleted_names (kind, id, name) VALUES ($1, $2, $3)")
+        .bind(kind.as_str())
+        .bind(id)
+        .bind(name)
+        .execute(conn)
+        .await?;
+    Ok(())
 }
 
 pub(super) async fn record(

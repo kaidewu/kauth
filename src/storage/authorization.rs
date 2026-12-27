@@ -1,14 +1,16 @@
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::access::application_remains;
 use super::account::lock_account;
 use super::renewal::{delete_old_tokens, store_token};
 use super::session::is_live;
 use super::{DependencyError, PostgresStore, audit, decide_access};
 use crate::domain::{
-    APPLICATION_ACCESS_SECS, AUTHORIZATION_CODE_SECS, AccountStatus, AuditActor, AuditEvent,
-    AuditOperation, AuditOutcome, AuditReason, AuthorizationDecision, AuthorizationRequest,
-    Callbacks, ExchangeRejection, IdentityGrant, SESSION_ABSOLUTE_SECS, Scopes, TokenRequest,
+    APPLICATION_ACCESS_SECS, AUTHORIZATION_CODE_SECS, AccessDenial, AccountStatus, AuditActor,
+    AuditEvent, AuditOperation, AuditOutcome, AuditReason, AuthorizationDecision,
+    AuthorizationRequest, Callbacks, ExchangeRejection, IdentityGrant, SESSION_ABSOLUTE_SECS,
+    Scopes, TokenRequest,
 };
 
 /// What the store decided for a code or a refresh token of an authenticated application.
@@ -34,6 +36,30 @@ async fn record_exchange(
         outcome: refused.map_or(AuditOutcome::Success, AuditOutcome::Denied),
     };
     audit::record_for_application(conn, event, Some(application_id), None).await
+}
+
+/// Writes and commits the refusal, or nothing when the application is gone.
+async fn refuse_exchange(
+    mut tx: Transaction<'_, Postgres>,
+    account_id: Option<Uuid>,
+    application_id: Uuid,
+    mut reason: AuditReason,
+) -> Result<ExchangeDecision, DependencyError> {
+    // The event references the account, which locks it. Account before application, always, or a
+    // delete by that account can deadlock with this.
+    if let Some(account_id) = account_id {
+        sqlx::query("SELECT 1 FROM accounts WHERE id = $1 FOR KEY SHARE")
+            .bind(account_id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if application_remains(&mut tx, application_id).await? {
+        record_exchange(&mut tx, account_id, application_id, Some(reason)).await?;
+    } else {
+        reason = AuditReason::Access(AccessDenial::UnknownApplication);
+    }
+    tx.commit().await?;
+    Ok(ExchangeDecision::Refused { account_id, reason })
 }
 
 async fn why_not_consumed(
@@ -102,33 +128,20 @@ impl PostgresStore {
         };
         let (Some(code_hash), Some((account_id, session_id))) = (code_hash, code) else {
             let reason = AuditReason::Exchange(ExchangeRejection::UnknownCode);
-            record_exchange(&mut tx, None, application_id, Some(reason)).await?;
-            tx.commit().await?;
-            return Ok(ExchangeDecision::Refused {
-                account_id: None,
-                reason,
-            });
-        };
-        let refused = |reason| ExchangeDecision::Refused {
-            account_id: Some(account_id),
-            reason,
+            return refuse_exchange(tx, None, application_id, reason).await;
         };
         // Name changes wait for this lock, so both belong to the state that is decided.
         let account = lock_account(&mut tx, account_id).await?;
         let live = is_live(&mut tx, session_id, account_id).await?;
         if !live && account.status == AccountStatus::Active {
             let reason = AuditReason::Exchange(ExchangeRejection::SessionEnded);
-            record_exchange(&mut tx, Some(account_id), application_id, Some(reason)).await?;
-            tx.commit().await?;
-            return Ok(refused(reason));
+            return refuse_exchange(tx, Some(account_id), application_id, reason).await;
         }
         let groups = match decide_access(&mut tx, account_id, application_id).await? {
             Ok(groups) => groups,
             Err(denial) => {
                 let reason = AuditReason::Access(denial);
-                record_exchange(&mut tx, Some(account_id), application_id, Some(reason)).await?;
-                tx.commit().await?;
-                return Ok(refused(reason));
+                return refuse_exchange(tx, Some(account_id), application_id, reason).await;
             }
         };
         if !live {
@@ -157,9 +170,8 @@ impl PostgresStore {
             // The `application_access` success belongs to an issued token only.
             tx.rollback().await?;
             let reason = AuditReason::Exchange(rejection);
-            let mut conn = self.pool.acquire().await?;
-            record_exchange(&mut conn, Some(account_id), application_id, Some(reason)).await?;
-            return Ok(refused(reason));
+            let tx = self.pool.begin().await?;
+            return refuse_exchange(tx, Some(account_id), application_id, reason).await;
         };
         // Before the commit, so that a failure leaves the code unused.
         let scopes = Scopes::parse(&scope).ok_or(DependencyError::Other)?;
@@ -256,9 +268,12 @@ impl PostgresStore {
         if !live {
             return Err(DependencyError::Other);
         }
+        // Skips locked rows: see `delete_old_tokens`.
         sqlx::query(
-            "DELETE FROM authorization_codes WHERE account_id = $1 \
-             AND clock_timestamp() - decided_at >= make_interval(secs => $2)",
+            "DELETE FROM authorization_codes WHERE code_hash IN (\
+             SELECT code_hash FROM authorization_codes WHERE account_id = $1 \
+             AND clock_timestamp() - decided_at >= make_interval(secs => $2) \
+             FOR UPDATE SKIP LOCKED)",
         )
         .bind(account_id)
         .bind(f64::from(AUTHORIZATION_CODE_SECS))

@@ -26,4 +26,10 @@ export const AUDIT_LABELS: Record<AuditOperation, string> = {
   administrator_revoke: "Administrator role removed",
   account_email_change: "Account email changed",
   token_renewal: "Access renewal",
+  group_rename: "Group renamed",
+  group_delete: "Group deleted",
+  application_edit: "Application edited",
+  application_secret_renew: "Client secret renewed",
+  application_delete: "Application deleted",
+  account_reactivate: "Account reactivated",
 };

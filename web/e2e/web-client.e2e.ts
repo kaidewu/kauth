@@ -97,7 +97,7 @@ async function signInThroughClient(page: Page, username: string) {
 test("signs in to the example client and keeps the identity across a rename", async () => {
   const admin = await newPage(browser);
   const member = await newPage(browser);
-  const { memberId, clientId, clientSecret } = await setUp(admin, member);
+  const { memberId, clientId, clientSecret } = await setUp(admin, member, [`${CLIENT_ORIGIN}/`]);
   example = await startExampleClient({
     clientId,
     clientSecret,
@@ -129,14 +129,25 @@ test("signs in to the example client and keeps the identity across a rename", as
   const browserSaw = [...(await received()), cookies];
   expect(failures, "paths whose body could not be read").toEqual([]);
   expect(browserSaw.some((s) => s.includes('id="subject"')), "bodies are recorded").toBe(true);
-  const logs = [readFileSync(env("KAUTH_E2E_LOG_FILE"), "utf8"), example.output()];
+  const logs = () => [readFileSync(env("KAUTH_E2E_LOG_FILE"), "utf8"), example!.output()];
   // Indexes only: a failure must not print the value.
   const found = (surfaces: string[], values: string[]) =>
     surfaces.flatMap((surface, at) =>
       values.flatMap((value, index) => (surface.includes(value) ? [[at, index]] : [])),
     );
   expect(found(browserSaw, [clientSecret, "eyJ"]), "received by the browser").toEqual([]);
-  expect(found(logs, [clientSecret, "eyJ", ...codes]), "in a log").toEqual([]);
+  expect(found(logs(), [clientSecret, "eyJ", ...codes]), "in a log").toEqual([]);
+
+  // After the scan of what the browser received, because this redirect carries the ID token.
+  await member.getByRole("button", { name: "Sign out of Kauth too" }).click();
+  // Back at the application, which the sample asked for through discovery.
+  await member.waitForURL(`${CLIENT_ORIGIN}/`);
+  await expect
+    .poll(() => logEvents().filter((e) => e.event === "sign_out_by_application" && e.ended).length)
+    .toBe(1);
+  await member.getByRole("link", { name: "Sign in" }).click();
+  await expect(member.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  expect(found(logs(), [clientSecret, "eyJ", ...codes]), "in a log after sign-out").toEqual([]);
 
   writeFileSync(scratch("web-client.json"), JSON.stringify({ memberId, clientId }), {
     mode: 0o600,
