@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use uuid::Uuid;
 
@@ -6,7 +7,7 @@ use crate::domain::{
     AuditReason, BrowserToken, ClientCredentials, Email, GrantRequest, IdentityGrant, PublicOrigin,
     RenewalRejection, SigningKey, TokenError, TokenPurpose,
 };
-use crate::schemas::{IdTokenClaims, TokenResponse};
+use crate::schemas::{AccessTokenClaims, IdTokenClaims, TokenResponse, UserInfoResponse};
 use crate::storage::{Dependencies, DependencyError, ExchangeDecision, SharedDependencies};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -69,7 +70,7 @@ impl TokenService {
                 TokenFailure::Refused(error)
             })?;
         // Before the exchange, so that a failure does not spend the code.
-        let access_token = BrowserToken::generate().map_err(|_| internal())?;
+        let access_token_id = BrowserToken::generate().map_err(|_| internal())?;
         let (grant_type, decision, refresh_token) = match request {
             GrantRequest::Code(request) => {
                 let refresh_token = BrowserToken::generate().map_err(|_| internal())?;
@@ -122,6 +123,7 @@ impl TokenService {
             }
         };
         let id_token = self.id_token(application_id, &grant)?;
+        let access_token = self.access_token(access_token_id, &grant)?;
         tracing::info!(
             event = "token_issued",
             grant_type,
@@ -129,7 +131,7 @@ impl TokenService {
             application_id = %application_id
         );
         Ok(TokenResponse {
-            access_token: access_token.expose(),
+            access_token,
             token_type: "Bearer",
             expires_in: grant.expires_at - grant.issued_at,
             id_token,
@@ -138,6 +140,40 @@ impl TokenService {
                 .filter(|_| grant.scopes.offline_access)
                 .map(|token| token.expose()),
         })
+    }
+
+    /// `None` for anything but an unexpired access token of this issuer. It outlives a loss of
+    /// access by minutes, like the ID token, and so it names nothing but the subject.
+    pub fn user_info(&self, access_token: &str) -> Option<UserInfoResponse> {
+        let payload = self.signing_key.verify_access_token(access_token)?;
+        let claims: AccessTokenClaims = serde_json::from_slice(&payload).ok()?;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+        let live = i64::try_from(now).is_ok_and(|now| now < claims.exp);
+        (live && claims.iss == self.origin.issuer() && claims.aud == self.user_info_audience())
+            .then_some(UserInfoResponse { sub: claims.sub })
+    }
+
+    fn user_info_audience(&self) -> String {
+        format!("{}/oidc/userinfo", self.origin.issuer())
+    }
+
+    fn access_token(
+        &self,
+        id: BrowserToken,
+        grant: &IdentityGrant,
+    ) -> Result<String, TokenFailure> {
+        let claims = AccessTokenClaims {
+            iss: self.origin.issuer().to_owned(),
+            sub: grant.account_id.to_string(),
+            aud: self.user_info_audience(),
+            exp: grant.expires_at,
+            iat: grant.issued_at,
+            jti: id.expose(),
+        };
+        serde_json::to_vec(&claims)
+            .ok()
+            .and_then(|payload| self.signing_key.sign_access_token(&payload).ok())
+            .ok_or_else(internal)
     }
 
     fn id_token(

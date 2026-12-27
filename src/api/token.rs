@@ -6,7 +6,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, PRAGMA, WWW_AUTHENTICATE};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use tracing::Instrument;
 
@@ -24,6 +24,7 @@ where
 {
     Router::new()
         .route("/oidc/token", post(token))
+        .route("/oidc/userinfo", get(user_info).post(user_info))
         .with_state(service)
 }
 
@@ -45,6 +46,32 @@ async fn token(
         Err(TokenFailure::Unavailable(_)) => Err(ApiError::Unavailable),
         Err(TokenFailure::Internal) => Err(ApiError::Internal),
     }
+}
+
+async fn user_info(State(service): State<Arc<TokenService>>, headers: HeaderMap) -> Response {
+    let mut values = headers.get_all(AUTHORIZATION).iter();
+    let (value, extra) = (values.next(), values.next());
+    let token = value
+        .filter(|_| extra.is_none())
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+        .map(|(_, token)| token);
+    if let Some(answer) = token.and_then(|token| service.user_info(token)) {
+        return (UNCACHED, Json(answer)).into_response();
+    }
+    // RFC 6750: a request without credentials is told no error code.
+    let challenge = if value.is_none() {
+        r#"Bearer realm="kauth""#
+    } else {
+        tracing::info!(event = "userinfo_refused");
+        r#"Bearer realm="kauth", error="invalid_token""#
+    };
+    let mut response = (StatusCode::UNAUTHORIZED, UNCACHED).into_response();
+    response
+        .headers_mut()
+        .insert(WWW_AUTHENTICATE, HeaderValue::from_static(challenge));
+    response
 }
 
 /// At most one `Authorization` header. The form counts only without one, so a bad header never

@@ -26,7 +26,7 @@ installs on any Kubernetes cluster with Helm.
 - **A console** for accounts, groups, applications, sessions and security events, in light and dark.
 - **A management API**, described at `/api/v1/openapi.json`.
 
-It does not do social login, SAML, LDAP, user self-registration, a UserInfo endpoint or a proxy for
+It does not do social login, SAML, LDAP, user self-registration or a proxy for
 applications that cannot speak OpenID Connect.
 
 ## Install
@@ -231,7 +231,7 @@ login_attribute_path = preferred_username
 role_attribute_path = contains(groups[*], 'grafana-admins') && 'Admin' || 'Viewer'
 ```
 
-- Leave `api_url` empty: Kauth has no UserInfo endpoint.
+- Leave `api_url` empty: the claims are in the ID token, and UserInfo only returns `sub`.
 - Without an email on the account, Grafana refuses the sign-in.
 - A renewal that fails ends the Grafana session, also when Kauth is down at that moment.
 - A dashboard that refreshes by itself keeps renewing, so while it is open the person's Kauth session does not

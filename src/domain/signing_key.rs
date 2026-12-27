@@ -4,7 +4,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ring::rand::SystemRandom;
 use ring::rsa::{KeyPair, PublicKeyComponents};
-use ring::signature::RSA_PKCS1_SHA256;
+use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_SHA256, UnparsedPublicKey};
 use rustls_pki_types::PrivatePkcs8KeyDer;
 use rustls_pki_types::pem::PemObject;
 use sha2::{Digest, Sha256};
@@ -73,7 +73,36 @@ impl SigningKey {
 
     /// Compact JWS over the payload bytes.
     pub fn sign(&self, payload: &[u8]) -> Result<String, SigningError> {
-        let header = format!(r#"{{"alg":"RS256","kid":"{}"}}"#, self.kid);
+        self.compact(
+            format!(r#"{{"alg":"RS256","kid":"{}"}}"#, self.kid),
+            payload,
+        )
+    }
+
+    /// Typed `at+jwt` (RFC 9068), so that an ID token never passes as an access token.
+    pub fn sign_access_token(&self, payload: &[u8]) -> Result<String, SigningError> {
+        self.compact(self.access_token_header(), payload)
+    }
+
+    /// The payload of an access token this key signed. Expiry and claims are the caller's.
+    pub fn verify_access_token(&self, token: &str) -> Option<Vec<u8>> {
+        let (input, signature) = token.rsplit_once('.')?;
+        let (header, payload) = input.split_once('.')?;
+        if header != URL_SAFE_NO_PAD.encode(self.access_token_header()) {
+            return None;
+        }
+        let signature = URL_SAFE_NO_PAD.decode(signature).ok()?;
+        UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, self.pair.public().as_ref())
+            .verify(input.as_bytes(), &signature)
+            .ok()?;
+        URL_SAFE_NO_PAD.decode(payload).ok()
+    }
+
+    fn access_token_header(&self) -> String {
+        format!(r#"{{"alg":"RS256","kid":"{}","typ":"at+jwt"}}"#, self.kid)
+    }
+
+    fn compact(&self, header: String, payload: &[u8]) -> Result<String, SigningError> {
         let input = format!(
             "{}.{}",
             URL_SAFE_NO_PAD.encode(header),
@@ -169,6 +198,22 @@ mod tests {
             format!(r#"{{"alg":"RS256","kid":"{}"}}"#, key.kid()).into_bytes()
         );
         assert_eq!(decode(payload), b"payload");
+    }
+
+    #[test]
+    fn only_its_own_untouched_access_tokens_verify() {
+        let key = load(signing_key_pem());
+        let token = key.sign_access_token(b"payload").expect("sign");
+        assert_eq!(key.verify_access_token(&token), Some(b"payload".to_vec()));
+        let id_token = key.sign(b"payload").expect("sign");
+        let other = load(&rsa_pem(2048))
+            .sign_access_token(b"payload")
+            .expect("sign");
+        let (input, signature) = token.rsplit_once('.').expect("compact form");
+        let tampered = format!("{input}x.{signature}");
+        for refused in [id_token.as_str(), &other, &tampered, "a.b.c", ""] {
+            assert_eq!(key.verify_access_token(refused), None, "{refused}");
+        }
     }
 
     #[test]

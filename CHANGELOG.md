@@ -14,6 +14,14 @@ A change to the chart alone raises only `version` in `Chart.yaml`: no new applic
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+### Added
+
+- UserInfo endpoint at `/oidc/userinfo`, announced in discovery, for applications that require one. It
+  returns only `sub`; the claims stay in the ID token. The access token is now a signed JWT for that
+  endpoint.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

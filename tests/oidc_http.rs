@@ -43,6 +43,7 @@ async fn discovery_is_exactly_the_published_document() {
             "issuer": "https://auth.kauth.test",
             "authorization_endpoint": "https://auth.kauth.test/oidc/authorize",
             "token_endpoint": "https://auth.kauth.test/oidc/token",
+            "userinfo_endpoint": "https://auth.kauth.test/oidc/userinfo",
             "jwks_uri": "https://auth.kauth.test/oidc/jwks",
             "scopes_supported": ["openid", "profile", "email", "groups", "offline_access"],
             "claims_supported": [
@@ -88,6 +89,43 @@ async fn request_headers_do_not_change_discovery() {
     let plain = text(send(Method::GET, DISCOVERY, &[]).await).await;
     let forged = text(send(Method::GET, DISCOVERY, &hostile).await).await;
     assert_eq!(forged, plain);
+}
+
+#[tokio::test]
+async fn user_info_answers_only_a_live_access_token_meant_for_it() {
+    let key = SigningKey::from_pem(common::signing_key::signing_key_pem()).expect("test key");
+    let audience = format!("{ORIGIN}/oidc/userinfo");
+    let later = 4_102_444_800_i64;
+    let cases = [
+        (ORIGIN, audience.as_str(), later, StatusCode::OK),
+        (ORIGIN, audience.as_str(), 1, StatusCode::UNAUTHORIZED),
+        (ORIGIN, "another", later, StatusCode::UNAUTHORIZED),
+        (
+            "https://other.example",
+            audience.as_str(),
+            later,
+            StatusCode::UNAUTHORIZED,
+        ),
+    ];
+    for (iss, aud, exp, expected) in cases {
+        let claims =
+            json!({"iss": iss, "sub": "someone", "aud": aud, "exp": exp, "iat": 0, "jti": "id"});
+        let token = key
+            .sign_access_token(claims.to_string().as_bytes())
+            .expect("sign");
+        let bearer = format!("Bearer {token}");
+        for method in [Method::GET, Method::POST] {
+            let headers = [("authorization", bearer.as_str())];
+            let response = send(method, "/oidc/userinfo", &headers).await;
+            assert_eq!(response.status(), expected, "{iss} {aud} {exp}");
+            if expected == StatusCode::UNAUTHORIZED {
+                assert_eq!(
+                    response.headers()[header::WWW_AUTHENTICATE],
+                    r#"Bearer realm="kauth", error="invalid_token""#
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]

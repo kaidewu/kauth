@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Serialize)]
 pub struct TokenResponse {
@@ -37,4 +37,20 @@ pub struct IdTokenClaims<'a> {
     pub email_verified: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub groups: Option<Vec<&'a str>>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct AccessTokenClaims {
+    pub iss: String,
+    pub sub: String,
+    pub aud: String,
+    pub exp: i64,
+    pub iat: i64,
+    pub jti: String,
+}
+
+/// The claims of a person are in the ID token; UserInfo only names the subject.
+#[derive(Serialize)]
+pub struct UserInfoResponse {
+    pub sub: String,
 }

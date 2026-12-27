@@ -31,4 +31,6 @@ pub use passkey::{
 };
 pub use session::SessionResponse;
 pub use sign_in::{BeginSignInRequest, BeginSignInResponse, FinishSignInRequest};
-pub use token::{IdTokenClaims, TokenErrorResponse, TokenResponse};
+pub use token::{
+    AccessTokenClaims, IdTokenClaims, TokenErrorResponse, TokenResponse, UserInfoResponse,
+};

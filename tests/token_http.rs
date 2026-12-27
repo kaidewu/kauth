@@ -225,6 +225,29 @@ async fn issued(response: Response<Body>) -> Value {
     serde_json::from_str(&text(response).await).expect("json")
 }
 
+async fn user_info(router: &Router, token: Option<&str>) -> Response<Body> {
+    let mut request = Request::builder().uri("/oidc/userinfo");
+    if let Some(token) = token {
+        request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+    }
+    let request = request.body(Body::empty()).expect("request");
+    router.clone().oneshot(request).await.expect("response")
+}
+
+async fn assert_user_info(router: &Router, access_token: &str, subject: Uuid) {
+    let response = user_info(router, Some(access_token)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let answer: Value = serde_json::from_str(&text(response).await).expect("json");
+    assert_eq!(answer, json!({"sub": subject.to_string()}));
+    let anonymous = user_info(router, None).await;
+    assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        anonymous.headers()[header::WWW_AUTHENTICATE],
+        r#"Bearer realm="kauth""#
+    );
+}
+
 /// The claims, after verifying the signature with the served key.
 async fn claims(router: &Router, id_token: &str) -> Value {
     let request = Request::builder().uri("/oidc/jwks").body(Body::empty());
@@ -307,7 +330,9 @@ async fn the_id_token_states_exactly_the_authorization() {
         }
         assert_eq!(claims, expected);
         let access = answer["access_token"].as_str().expect("access token");
-        assert!(BrowserToken::parse(access).is_some());
+        assert_user_info(&fixture.router, access, MEMBER).await;
+        let id_token_as_access = user_info(&fixture.router, Some(id_token)).await;
+        assert_eq!(id_token_as_access.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             answer,
             json!({
