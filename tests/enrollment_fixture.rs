@@ -155,27 +155,28 @@ async fn code_is_bound_to_account_and_purpose() {
 
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
-async fn fifth_denial_exhausts_the_code() {
+async fn denials_stop_being_audited_and_never_block_the_code() {
     let mut fixture = Fixture::bootstrapped().await;
     let wrong = wrong_code(&fixture.issued.code);
-    for attempt in 1..=5 {
+    for attempt in 1..=8 {
         let denied = fixture.verify(&wrong).await;
         assert_eq!(denied, Err(EnrollmentRejection::WrongCode));
-        assert_eq!(fixture.attempts().await, attempt);
+        assert_eq!(fixture.attempts().await, attempt.min(5));
     }
-    for code in [&fixture.issued.code, &wrong] {
-        let denied = fixture.verify(code).await;
-        assert_eq!(denied, Err(EnrollmentRejection::AttemptsExhausted));
-    }
-    assert_eq!(fixture.attempts().await, 5);
-    let denial = audit_row(
-        "enrollment_code_verify",
-        "denied",
-        "unauthenticated",
-        Some(fixture.issued.account_id),
-        Some("wrong_code"),
-    );
-    assert_eq!(fixture.verify_audits().await, vec![denial; 5]);
+    let accepted = fixture.verify(&fixture.issued.code).await;
+    assert!(accepted.is_ok(), "{accepted:?}");
+    let row = |outcome, reason| {
+        audit_row(
+            "enrollment_code_verify",
+            outcome,
+            "unauthenticated",
+            Some(fixture.issued.account_id),
+            reason,
+        )
+    };
+    let mut expected = vec![row("denied", Some("wrong_code")); 5];
+    expected.push(row("success", None));
+    assert_eq!(fixture.verify_audits().await, expected);
     fixture.drop_database().await;
 }
 

@@ -36,7 +36,7 @@ pub use browser_token::{BrowserToken, TokenPurpose};
 pub use client_label::ClientLabel;
 pub use enrollment::{
     CODE_LIFETIME_MS, EnrollmentCode, EnrollmentCodeRecord, EnrollmentPurpose, EnrollmentRejection,
-    INITIAL_CODE_LIFETIME_MS, MAX_DENIED_ATTEMPTS,
+    INITIAL_CODE_LIFETIME_MS, MAX_AUDITED_DENIALS,
 };
 pub use group::{Group, GroupName, GroupNameError, GroupRejection};
 pub use passkey::{PasskeyRecord, PasskeyRejection};

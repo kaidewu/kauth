@@ -10,7 +10,7 @@ use super::{DependencyError, PostgresStore, audit, session};
 use crate::domain::{
     AccountRejection, AccountStatus, AuditActor, AuditEvent, AuditOperation, AuditOutcome,
     AuditReason, CODE_LIFETIME_MS, EnrollmentCode, EnrollmentCodeRecord, EnrollmentPurpose,
-    EnrollmentRejection, MAX_DENIED_ATTEMPTS, Username,
+    EnrollmentRejection, MAX_AUDITED_DENIALS, Username,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,7 +163,8 @@ async fn locked_code(
 }
 
 impl PostgresStore {
-    /// Consumes nothing. A denial against an existing code is counted and audited.
+    /// Consumes nothing. The first denials against an existing code are counted and audited; the limit keeps
+    /// anonymous requests from filling the audit table.
     pub async fn verify_code(
         &self,
         username: &Username,
@@ -187,7 +188,7 @@ impl PostgresStore {
         let expected = EnrollmentPurpose::expected(activated_before);
         let checked = record.check(code, status, expected);
         if let Err(rejection) = checked {
-            if record.denied_attempts >= MAX_DENIED_ATTEMPTS {
+            if record.denied_attempts >= MAX_AUDITED_DENIALS {
                 return Ok(Err(rejection));
             }
             sqlx::query(

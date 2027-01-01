@@ -14,6 +14,10 @@ A change to the chart alone raises only `version` in `Chart.yaml`: no new applic
 
 ## [Unreleased]
 
+### Fixed
+
+- Wrong enrollment codes no longer block the right one.
+
 ## [0.4.0] - 2026-12-27
 
 ### Changed

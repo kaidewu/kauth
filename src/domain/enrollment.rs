@@ -8,7 +8,8 @@ use super::AccountStatus;
 pub const CODE_LIFETIME_MS: i32 = 600_000;
 /// The operator reads the initial code from a Secret, possibly long before the address is reachable.
 pub const INITIAL_CODE_LIFETIME_MS: i32 = 86_400_000;
-pub const MAX_DENIED_ATTEMPTS: i16 = 5;
+/// Denials of one code that are counted and audited. Later ones leave no trace, and none of them blocks the code.
+pub const MAX_AUDITED_DENIALS: i16 = 5;
 
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const SYMBOLS: usize = 16;
@@ -116,7 +117,6 @@ pub enum EnrollmentRejection {
     UnknownAccount,
     NoCode,
     WrongCode,
-    AttemptsExhausted,
     Consumed,
     Expired,
     Superseded,
@@ -133,7 +133,6 @@ impl EnrollmentRejection {
             Self::UnknownAccount => "unknown_account",
             Self::NoCode => "no_code",
             Self::WrongCode => "wrong_code",
-            Self::AttemptsExhausted => "attempts_exhausted",
             Self::Consumed => "consumed",
             Self::Expired => "expired",
             Self::Superseded => "superseded",
@@ -167,7 +166,6 @@ impl EnrollmentCodeRecord {
         expected: EnrollmentPurpose,
     ) -> Result<i64, EnrollmentRejection> {
         use EnrollmentRejection as R;
-        self.check_attempts()?;
         if code.hash(self.code_id, self.account_id, self.purpose)[..] != self.code_hash[..] {
             return Err(R::WrongCode);
         }
@@ -181,18 +179,10 @@ impl EnrollmentCodeRecord {
         status: AccountStatus,
         expected: EnrollmentPurpose,
     ) -> Result<i64, EnrollmentRejection> {
-        self.check_attempts()?;
         if self.code_id != code_id {
             return Err(EnrollmentRejection::Superseded);
         }
         self.check_state(status, expected)
-    }
-
-    fn check_attempts(&self) -> Result<(), EnrollmentRejection> {
-        if self.denied_attempts >= MAX_DENIED_ATTEMPTS {
-            return Err(EnrollmentRejection::AttemptsExhausted);
-        }
-        Ok(())
     }
 
     fn check_state(
@@ -330,8 +320,6 @@ mod tests {
             EnrollmentPurpose::Activation,
         );
         assert_eq!(active, Err(EnrollmentRejection::NotPending));
-        record.denied_attempts = MAX_DENIED_ATTEMPTS;
-        assert_eq!(check(&record), Err(EnrollmentRejection::AttemptsExhausted));
     }
 
     #[test]
@@ -352,7 +340,5 @@ mod tests {
         record.consumed = false;
         record.age_ms = i64::from(CODE_LIFETIME_MS);
         assert_eq!(run(&record, 2), Err(R::Expired));
-        record.denied_attempts = MAX_DENIED_ATTEMPTS;
-        assert_eq!(run(&record, 9), Err(R::AttemptsExhausted));
     }
 }

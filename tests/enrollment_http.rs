@@ -399,6 +399,21 @@ async fn reissue_supersedes_the_code_and_its_ceremony() {
 
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn wrong_codes_block_neither_an_open_ceremony_nor_the_code() {
+    let mut fixture = Fixture::new().await;
+    let open = fixture.begin().await;
+    let wrong = EnrollmentCode::generate().expect("code");
+    for _ in 0..6 {
+        assert_rejected(fixture.options(&wrong).await).await;
+    }
+    fixture.begin().await;
+    assert_enrolled(fixture.finish(&open, &open.attestation()).await).await;
+    assert_eq!(fixture.state().await, ("active".to_owned(), true, 5, 1));
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
 async fn expiry_applies_at_verify_and_finish() {
     let mut fixture = Fixture::new().await;
     let ceremony = fixture.begin().await;
