@@ -3,7 +3,7 @@ WORKDIR /build/web
 RUN corepack enable
 COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
 RUN corepack install && pnpm install --frozen-lockfile
-COPY web/index.html web/enroll.html web/console.html web/passkeys.html web/groups.html web/applications.html web/audit.html web/denied.html web/invalid-request.html web/sign-out.html web/tsconfig.json web/vite.config.ts ./
+COPY web/index.html web/enroll.html web/console.html web/passkeys.html web/groups.html web/applications.html web/audit.html web/themes.html web/denied.html web/invalid-request.html web/sign-out.html web/login-sign-in.html web/login-denied.html web/login-preview-sign-in.html web/login-preview-denied.html web/tsconfig.json web/vite.config.ts ./
 COPY web/src ./src
 RUN pnpm build
 
@@ -12,6 +12,7 @@ WORKDIR /build
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY migrations ./migrations
 COPY src ./src
+COPY themes ./themes
 RUN cargo build --release --locked
 # The image ships these crates in binary form, so it must carry their license texts.
 RUN mkdir /licenses \
@@ -29,6 +30,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 COPY LICENCE /app/LICENCE
 COPY --from=server /licenses /app/licenses
+COPY themes/licenses /app/licenses/fonts
 COPY --from=server /build/target/release/kauth /app/kauth
 COPY --from=web /build/web/dist /app/web
 USER 65532:65532

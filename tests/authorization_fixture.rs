@@ -184,12 +184,13 @@ async fn a_granted_request_stores_exactly_what_the_exchange_needs() {
     let code_hash = code.hash(TokenPurpose::AuthorizationCode);
     let callbacks = fixture
         .store
-        .application_callbacks(fixture.application)
+        .application_entry(fixture.application)
         .await
         .expect("callbacks")
-        .expect("known");
+        .expect("known")
+        .callbacks;
     assert_eq!(callbacks.iter().collect::<Vec<_>>(), [CALLBACK]);
-    let unknown = fixture.store.application_callbacks(Uuid::new_v4()).await;
+    let unknown = fixture.store.application_entry(Uuid::new_v4()).await;
     assert_eq!(unknown, Ok(None));
 
     let mut request = fixture.request();

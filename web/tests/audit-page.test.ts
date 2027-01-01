@@ -40,6 +40,9 @@ const event: AuditEventResponse = {
   application_deleted: false,
   passkey_id: null,
   session_id: null,
+  theme_id: null,
+  theme_name: null,
+  theme_deleted: false,
 };
 
 describe("audit page", () => {
@@ -95,6 +98,7 @@ describe("audit page", () => {
       '<a href="/applications">',
       '<a href="/groups">',
       '<a href="/audit" aria-current="page">',
+      '<a href="/themes">',
       '<a class="link" href="/passkeys">',
     ]);
     expect(html).not.toMatch(/<script(?![^>]*\ssrc=)/);
@@ -161,6 +165,8 @@ describe("audit page", () => {
         group_id: "g1",
         application_id: "c1",
         application_name: "test-wiki",
+        theme_id: "t1",
+        theme_name: "graphite",
         passkey_id: "p1",
         session_id: "s1",
       }),
@@ -169,8 +175,11 @@ describe("audit page", () => {
       "User: test-member",
       "Group: g1",
       "Application: test-wiki",
+      "Theme: graphite",
       "Passkey: p1",
       "Session: s1",
     ]);
+    const gone = { ...event, theme_id: "t1", theme_name: "test-theme", theme_deleted: true };
+    expect(partyLines(gone)).toContain("Theme: test-theme (deleted)");
   });
 });

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Sign in - Kauth</title>
+    <link rel="stylesheet" href="/src/login-base.css" />
+    <script type="module" src="/src/login-preview.ts"></script>
+    <script type="module" src="/src/scheme.ts"></script>
+    <script type="module" src="/src/login-state.ts"></script>
+    <script type="module" src="/src/login-scene.ts"></script>
+    <!--kauth:style-->
+  </head>
+  <body class="root">
+    <div class="page" data-page="sign-in" data-state="form">
+      <button id="scheme" type="button"></button>
+      <!--kauth:layout--><!--kauth:block-->
+      <h1>Sign in</h1>
+      <noscript><p>This page needs JavaScript.</p></noscript>
+      <form id="sign-in" method="post">
+        <fieldset id="fields" disabled>
+          <label for="username">Username</label>
+          <input
+            id="username"
+            name="username"
+            autocomplete="username"
+            autocapitalize="none"
+            spellcheck="false"
+            required
+          />
+          <button class="primary" type="submit">Sign in with passkey</button>
+        </fieldset>
+      </form>
+      <section id="session" hidden>
+        <p>Signed in as <strong id="signed-in-user"></strong>.</p>
+        <p id="console-link" hidden><a href="/console">Open the console</a></p>
+        <p id="no-console" hidden>This account has no console access.</p>
+        <p><a href="/passkeys">Manage your passkeys</a></p>
+        <button id="sign-out" type="button">Sign out</button>
+      </section>
+      <p id="status" role="status" tabindex="-1"></p>
+    <!--kauth:end-->
+    </div>
+  </body>
+</html>

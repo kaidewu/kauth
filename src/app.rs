@@ -2,7 +2,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::watch;
 
 use crate::api::{PublicServices, health_router, public_router};
@@ -11,7 +11,7 @@ use crate::domain::{RelyingPartyError, relying_party};
 use crate::services::{
     AccountService, ApplicationService, AuditService, AuthorizationService, EnrollmentService,
     GroupService, HealthService, PasskeyService, SessionService, SignInService, SignOutService,
-    TokenService,
+    ThemeService, TokenService,
 };
 use crate::startup::{Startup, daily};
 use crate::storage::{DependencyError, SharedDependencies};
@@ -19,6 +19,9 @@ use crate::telemetry;
 
 pub const EXIT_FATAL: u8 = 1;
 pub const EXIT_CONFIG: u8 = 2;
+
+/// The kernel charges unsent bytes to the container, so slow readers must not grow it unbounded.
+const PUBLIC_SEND_BUFFER: u32 = 32 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AppError {
@@ -101,11 +104,15 @@ impl App {
                 self.settings.public_origin.clone(),
                 self.settings.signing_key.clone(),
             )),
+            themes: Arc::new(ThemeService::new(self.dependencies.clone())),
             origin: self.settings.public_origin.clone(),
             signing_key: self.settings.signing_key.clone(),
         };
         let health = bind("health", self.settings.health_addr).await?;
-        let public = bind("public", self.settings.listen_addr).await?;
+        let public = bind_public(self.settings.listen_addr).map_err(|source| AppError::Bind {
+            listener: "public",
+            source,
+        })?;
         Ok(BoundApp {
             app: self,
             services,
@@ -150,7 +157,8 @@ impl BoundApp {
             let _ = rx.wait_for(|stop| *stop).await;
         };
 
-        let public = public_router(&self.app.settings.web_dir, self.services);
+        // A bare `Router` is rebuilt for every connection, at some 150 KiB each.
+        let public = public_router(&self.app.settings.web_dir, self.services).into_make_service();
         let health = health_router(self.app.health.clone());
         let (public_result, health_result) = tokio::join!(
             axum::serve(self.public, public).with_graceful_shutdown(stopped(stop_rx.clone())),
@@ -168,6 +176,19 @@ async fn bind(listener: &'static str, addr: SocketAddr) -> Result<TcpListener, A
     TcpListener::bind(addr)
         .await
         .map_err(|source| AppError::Bind { listener, source })
+}
+
+/// `TcpListener::bind` with a send buffer that accepted sockets inherit.
+fn bind_public(addr: SocketAddr) -> io::Result<TcpListener> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()?
+    } else {
+        TcpSocket::new_v6()?
+    };
+    socket.set_reuseaddr(true)?;
+    socket.set_send_buffer_size(PUBLIC_SEND_BUFFER)?;
+    socket.bind(addr)?;
+    socket.listen(128)
 }
 
 async fn termination_signal() {
@@ -215,4 +236,24 @@ pub async fn run() -> Result<(), AppError> {
             tracing::error!(event = "serve_failed", kind = ?source.kind());
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn an_accepted_connection_has_a_bounded_send_buffer() {
+        let listener = bind_public(SocketAddr::from(([127, 0, 0, 1], 0))).unwrap();
+        let address = listener.local_addr().unwrap();
+        let (client, accepted) =
+            tokio::join!(TcpSocket::new_v4().unwrap().connect(address), async {
+                listener.accept().await.unwrap().0
+            });
+        client.unwrap();
+
+        let accepted = TcpSocket::from_std_stream(accepted.into_std().unwrap());
+        // Linux reports twice what was asked for.
+        assert!(accepted.send_buffer_size().unwrap() <= 2 * PUBLIC_SEND_BUFFER);
+    }
 }

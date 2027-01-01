@@ -423,8 +423,7 @@ async fn the_name_check_agrees_with_group_name() {
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
 async fn groups_migration_keeps_existing_audit_rows() {
-    const ROWS: &str =
-        "SELECT (to_jsonb(e) - 'group_id' - 'application_id')::text FROM audit_events e";
+    const ROWS: &str = "SELECT (to_jsonb(e) - 'group_id' - 'application_id' - 'theme_id')::text FROM audit_events e";
     let database = TestDatabase::create().await;
     let mut raw = database.raw().await;
     let migrator = sqlx::migrate!();

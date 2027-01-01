@@ -66,7 +66,7 @@ fn the_documented_operations_are_the_stored_ones() {
     let document: Value = serde_json::from_str(DOCUMENT).expect("document");
     let documented = &document["components"]["schemas"]["AuditOperation"]["enum"];
     let known = AuditOperation::ALL.map(AuditOperation::as_str);
-    assert_eq!(documented, &json!(known));
+    assert_eq!(documented, &json!(known.as_slice()));
 }
 
 #[tokio::test]
@@ -94,10 +94,11 @@ async fn every_documented_audit_response_is_exercised_and_matches() {
          ('00000000-0000-0000-0000-000000000004', 'test-application', \
          '{https://test.invalid/callback}', decode(repeat('00', 32), 'hex')); \
          INSERT INTO audit_events (operation, outcome, actor_kind, actor_account_id, \
-         target_account_id, group_id, application_id, passkey_id, session_id) \
+         target_account_id, group_id, application_id, passkey_id, session_id, theme_id) \
          SELECT 'group_create', 'success', 'account', actor.id, target.id, \
          '00000000-0000-0000-0000-000000000003', '00000000-0000-0000-0000-000000000004', \
-         '00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000006' \
+         '00000000-0000-0000-0000-000000000005', '00000000-0000-0000-0000-000000000006', \
+         '00000000-0000-4000-8000-000000000002' \
          FROM accounts actor, accounts target \
          WHERE actor.username = 'test-admin' AND target.username = 'test-member'",
     )
@@ -121,6 +122,7 @@ async fn every_documented_audit_response_is_exercised_and_matches() {
         "application_id": fixed(4), "application_name": "test-application",
         "application_deleted": false,
         "passkey_id": fixed(5), "session_id": fixed(6),
+        "theme_id": kauth::domain::GRAPHITE, "theme_name": "graphite", "theme_deleted": false,
     });
     assert_eq!(full, expected);
     assert_eq!(first["events"][1]["reason"], "test_reason");
@@ -155,6 +157,19 @@ async fn every_documented_audit_response_is_exercised_and_matches() {
     let removed = conforms(&router, &mut seen, "removed", call, ok, None).await;
     assert_eq!(removed["events"][0]["application_name"], "test-removed");
     assert_eq!(removed["events"][0]["application_deleted"], true);
+
+    execute(
+        &mut fixture.raw,
+        "INSERT INTO deleted_names (kind, id, name) VALUES \
+         ('theme', '00000000-0000-0000-0000-000000000009', 'test-discarded'); \
+         INSERT INTO audit_events (operation, outcome, actor_kind, theme_id) VALUES \
+         ('theme_delete', 'success', 'operator', '00000000-0000-0000-0000-000000000009')",
+    )
+    .await;
+    let call = events(&admin, "?operation=theme_delete");
+    let discarded = conforms(&router, &mut seen, "discarded", call, ok, None).await;
+    assert_eq!(discarded["events"][0]["theme_name"], "test-discarded");
+    assert_eq!(discarded["events"][0]["theme_deleted"], true);
 
     let filtered = [
         (format!("?account_id={}", ids[0]), vec![52]),

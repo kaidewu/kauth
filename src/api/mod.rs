@@ -14,6 +14,10 @@ mod security;
 mod session;
 mod sign_in;
 mod sign_out;
+mod theme_code;
+mod theme_files;
+mod theme_preview;
+mod themes;
 mod token;
 
 use std::path::{Path, PathBuf};
@@ -23,7 +27,8 @@ use axum::Router;
 use axum::extract::{FromRef, State};
 use axum::handler::HandlerWithoutStateExt;
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderValue, Method};
+use axum::http::{HeaderValue, Method, StatusCode};
+use axum::middleware::map_response;
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 use tower_http::services::ServeDir;
@@ -32,7 +37,8 @@ use tower_http::set_header::SetResponseHeaderLayer;
 use crate::domain::{PublicOrigin, SigningKey};
 use crate::services::{
     AccountService, ApplicationService, AuditService, AuthorizationService, EnrollmentService,
-    GroupService, PasskeyService, SessionService, SignInService, SignOutService, TokenService,
+    GroupService, PasskeyService, SessionService, SignInService, SignOutService, ThemeService,
+    TokenService,
 };
 use session::{AdministratorSession, CurrentSession};
 
@@ -50,6 +56,7 @@ struct WebRoot {
     groups: PathBuf,
     applications: PathBuf,
     audit: PathBuf,
+    themes: PathBuf,
     sessions: Arc<SessionService>,
 }
 
@@ -72,6 +79,7 @@ pub struct PublicServices {
     pub authorization: Arc<AuthorizationService>,
     pub token: Arc<TokenService>,
     pub sign_out: Arc<SignOutService>,
+    pub themes: Arc<ThemeService>,
     pub origin: PublicOrigin,
     pub signing_key: Arc<SigningKey>,
 }
@@ -81,14 +89,19 @@ pub fn public_router(web_dir: &Path, services: PublicServices) -> Router {
         .append_index_html_on_directories(false)
         .call_fallback_on_method_not_allowed(true)
         .fallback(unmatched.into_service());
-    let assets =
-        Router::new()
-            .fallback_service(assets)
-            .layer(SetResponseHeaderLayer::if_not_present(
-                CACHE_CONTROL,
-                HeaderValue::from_static(IMMUTABLE_CACHE),
-            ));
+    let assets = Router::new()
+        .fallback_service(assets)
+        .layer(SetResponseHeaderLayer::if_not_present(
+            CACHE_CONTROL,
+            HeaderValue::from_static(IMMUTABLE_CACHE),
+        ))
+        .layer(map_response(allow_any_origin));
 
+    let theme_code = theme_code::theme_code_router(
+        services.themes.clone(),
+        services.sessions.clone(),
+        services.origin.clone(),
+    );
     let router = Router::new()
         .route("/", get(index))
         .route("/enroll", get(enroll))
@@ -101,7 +114,23 @@ pub fn public_router(web_dir: &Path, services: PublicServices) -> Router {
             services.audit,
             services.sessions.clone(),
         ))
-        .merge(authorize::authorize_router(services.authorization, web_dir))
+        .merge(authorize::authorize_router(
+            services.authorization,
+            services.themes.clone(),
+            web_dir,
+        ))
+        .route("/themes", get(themes_page))
+        .merge(theme_files::theme_files_router(services.themes.clone()))
+        .merge(theme_preview::theme_preview_router(
+            services.themes.clone(),
+            services.sessions.clone(),
+            web_dir,
+        ))
+        .merge(themes::themes_router(
+            services.themes,
+            services.sessions.clone(),
+            services.origin.clone(),
+        ))
         .merge(oidc::oidc_router(
             services.origin.clone(),
             services.signing_key,
@@ -152,9 +181,20 @@ pub fn public_router(web_dir: &Path, services: PublicServices) -> Router {
             groups: web_dir.join("groups.html"),
             applications: web_dir.join("applications.html"),
             audit: web_dir.join("audit.html"),
+            themes: web_dir.join("themes.html"),
             sessions: services.sessions,
         });
-    security::harden(router)
+    security::harden(router, theme_code)
+}
+
+/// A preview page has an opaque origin, from which a module loads only with this.
+async fn allow_any_origin(mut response: Response) -> Response {
+    if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
+        response
+            .extensions_mut()
+            .insert(security::ResponsePolicy::Asset);
+    }
+    response
 }
 
 async fn index(State(web): State<WebRoot>) -> Result<impl IntoResponse, ApiError> {
@@ -192,6 +232,13 @@ async fn audit_page(
     session: Result<AdministratorSession, ApiError>,
 ) -> Result<Response, ApiError> {
     signed_in_page(session, &web.audit, "audit_page_unreadable").await
+}
+
+async fn themes_page(
+    State(web): State<WebRoot>,
+    session: Result<AdministratorSession, ApiError>,
+) -> Result<Response, ApiError> {
+    signed_in_page(session, &web.themes, "themes_page_unreadable").await
 }
 
 async fn passkeys_page(

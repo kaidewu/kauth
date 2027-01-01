@@ -29,6 +29,7 @@ installs on any Kubernetes cluster with Helm.
 - **A console** for accounts, groups, applications, sessions and security events, in light and dark.
   Security events are deleted one year (365 days) after they happen. There is no setting for this.
 - **A management API**, described at `/api/v1/openapi.json`.
+- **[Login themes](#login-themes)** for the sign-in and access denied pages that applications show.
 
 It does not do social login, SAML, LDAP, user self-registration or a proxy for
 applications that cannot speak OpenID Connect.
@@ -361,6 +362,241 @@ auth_oidc:
 - Behind a proxy that does not send `X-Forwarded-Proto`, add `force_https: true` under `features`.
 - Leave `automatic_user_linking` off, or turn it on only while you link the people you already have: it links
   by username, and a username can go to another person.
+
+## Login themes
+
+A theme changes how two pages look: **sign in** and **access denied**, when an application sends a
+person to Kauth. Every other page never has a theme: the console, opening Kauth directly, passkeys,
+enrollment, invalid request and sign-out.
+
+Each application uses its own theme or the default. Five are built in: `nostromo` (today's page, and
+the first default), `graphite`, `poster`, `orchard` and `ridge`. Built-in themes cannot be edited:
+duplicate one to change it.
+
+### Make one
+
+In the console, open **Themes** and use **Duplicate** or **Upload theme**. An upload takes the files
+one by one, without ZIP, and creates a draft. Edit it, preview it and **Publish**. Only a built-in or
+published theme can be assigned. A draft never reaches an application. Publishing a theme in use
+changes it on the next load, and there is no history to go back to.
+
+The preview has no passkey and its links do nothing. If you leave the page before the preview has
+settled, for example because a theme froze it, it stays off until you choose **Show preview**.
+
+**The files of a theme are public, drafts included.** Kauth serves them without a session to anyone
+who has their address, and the layout is part of the page. Never put a secret or private data in any
+of them. Photos keep their metadata, such as the place where they were taken.
+
+### Files and limits
+
+| File | What it is |
+| --- | --- |
+| `login.html` | The layout. Required to publish |
+| `theme.css` | Styles |
+| `scene.js` | An animated background. Saving it empty removes it |
+| `theme.json` | A few colours and the corner radius, without writing CSS |
+| `.woff2` | Fonts |
+| `.png`, `.jpg`, `.jpeg`, `.webp`, `.svg` | Images |
+
+| Limit | Value |
+| --- | --- |
+| One file | 1 MiB |
+| One theme | 20 files and 3 MiB |
+| Own themes | 20 |
+| Theme name | 3 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit. Stored in lower case |
+| File name | Up to 64 of the same characters, starting with a letter or digit, extension in lower case. No folders |
+
+The content of a file must match its extension. Code files and SVG are UTF-8 without control
+characters other than tab and line breaks. An SVG starts with an `<svg>` root that has
+`xmlns="http://www.w3.org/2000/svg"`. Only fonts and images can be removed from a theme.
+
+`theme.json` takes only these keys, without `null` or arrays. All of them are optional:
+
+| Key | Value |
+| --- | --- |
+| `name` | A theme name, proposed in the upload dialog |
+| `tokens.bg`, `.ink`, `.accent`, `.accent-ink`, `.field` | `light`, `dark` or both, each `#` and six hexadecimal digits |
+| `tokens.radius` | A whole number of pixels, 0 to 24 |
+
+A value in `theme.json` wins over `theme.css`.
+
+### The layout and `{{sign-in}}`
+
+`login.html` is a piece of HTML, without `<!doctype>`, `<html>`, `<head>` or `<body>`. Write
+`{{sign-in}}` exactly once: Kauth puts its own block there, with the heading, the form and the
+messages. A theme cannot change those texts.
+
+The mark goes at the top level or inside `div`, `main`, `section`, `article`, `aside`, `header`,
+`footer`, `nav`, `figure` or `figcaption`, and nothing around it may have `aria-hidden` or `role`.
+
+| Allowed elements | Where |
+| --- | --- |
+| `div`, `main`, `section`, `article`, `aside`, `header`, `footer`, `nav`, `figure`, `figcaption` | Containers |
+| `ul`, `ol`, `li` | `li` only inside a list, and a list holds only `li` |
+| `p`, `h1` to `h6`, `hr` | These hold only the inline elements below |
+| `span`, `strong`, `em`, `b`, `i`, `small`, `br`, `img`, `svg` | Inline |
+| `g`, `path`, `circle`, `ellipse`, `rect`, `line`, `polyline`, `polygon`, `text`, `tspan`, `defs`, `clipPath`, `mask`, `linearGradient`, `radialGradient`, `stop` | Inside `svg` |
+
+| Allowed attributes | On |
+| --- | --- |
+| `class`, `id`, `lang`, `dir`, `aria-hidden`, `aria-label`, `aria-labelledby`, `aria-describedby` | Any element |
+| `role` with `img`, `presentation` or `none` | Any element |
+| `src`, `alt`, `width`, `height` | `img`. `src` is the bare name of an image of the theme |
+| `x`, `y`, `x1`, `y1`, `x2`, `y2`, `cx`, `cy`, `r`, `rx`, `ry`, `fx`, `fy`, `fr`, `d`, `points`, `width`, `height`, `dx`, `dy`, `viewBox`, `preserveAspectRatio`, `transform`, `xmlns` (the SVG one) | `svg` and inside it |
+| `fill`, `fill-opacity`, `fill-rule`, `stroke`, `stroke-width`, `stroke-linecap`, `stroke-linejoin`, `stroke-miterlimit`, `stroke-dasharray`, `stroke-dashoffset`, `stroke-opacity`, `opacity`, `clip-path`, `clip-rule`, `mask`, `stop-color`, `stop-opacity`, `offset`, `gradientUnits`, `gradientTransform`, `spreadMethod`, `clipPathUnits`, `maskUnits`, `maskContentUnits` | `svg` and inside it |
+| `text-anchor`, `dominant-baseline`, `font-family`, `font-size`, `font-weight`, `font-style`, `letter-spacing`, `textLength`, `lengthAdjust`, `rotate` | `svg` and inside it |
+
+A `url()` in an SVG attribute can only name an `id` of the layout, as in `fill="url(#sky)"`.
+
+Close every element that has an end tag; `<div/>` is refused outside `svg`. An `id` starts with a
+letter, has up to 64 letters, digits, `_` or `-`, is unique, and is none of `scheme`, `sign-in`,
+`fields`, `username`, `session`, `signed-in-user`, `console-link`, `no-console`, `sign-out`, `status`,
+`return-line`, `return` or `scene`.
+
+### What `theme.css` can style
+
+The page is `<body class="root">`, then `<div class="page">`, which holds the light and dark button,
+your layout and, at the mark, Kauth's block. Your styles win over Kauth's.
+
+| Element | What it is |
+| --- | --- |
+| `.root` | The body |
+| `.page[data-page="sign-in"]`, `.page[data-page="denied"]` | The whole page |
+| `.page main` | A centred column, if your layout has a `main` |
+| `#scheme` | The light and dark button |
+| `#scene` | The frame of the scene, behind everything |
+| `h1`, `p`, `a` | In the block of both pages |
+| `#sign-in`, `#fields`, `label`, `#username`, `button.primary` | Sign in: the form |
+| `#status` | Sign in: the message under the form |
+| `#session`, `#signed-in-user`, `#console-link`, `#no-console`, `#sign-out` | Sign in: a person already signed in. Rarely seen with a theme |
+| `#return-line`, `#return` | Access denied: the link back to the application |
+
+| State, on `.page` | When |
+| --- | --- |
+| `[data-state="form"]` | Ready to sign in |
+| `[data-state="working"]` | Waiting for the passkey, or signing in |
+| `[data-state="cancelled"]` | The person cancelled the passkey |
+| `[data-state="failed"]` | Any other message |
+| `[data-state="denied"]` | The access denied page |
+
+The form is also disabled while it waits: `#fields:disabled`.
+
+| Variable | Used for |
+| --- | --- |
+| `--bg`, `--ink` | Background and text |
+| `--muted` | Status and disabled text |
+| `--line` | Borders of inputs and secondary buttons |
+| `--field` | Background of the input |
+| `--accent`, `--accent-ink` | Button, focus outline, and text on the button |
+| `--radius` | Corners. `6px` by default |
+| `--font`, `--font-head`, `--head-weight` | Text font, heading font and heading weight |
+| `--scheme-ink` | Colour of the light and dark button. `--ink` if not set |
+
+Set them on `.page`. For both schemes, write `light-dark(<light>, <dark>)`. Load a font or an image
+by its bare name, as in `url("brand.woff2")`. A few rules cannot be overridden: what is `hidden`
+stays hidden, and the scene stays behind the page and takes no clicks. Everything else can be, even
+hiding the form, so preview before you publish.
+
+### The scene
+
+`scene.js` runs in a worker, in a sandboxed frame behind the page. It draws on a 2D canvas that it
+gets in its first message. Set `onmessage`: each message has the current values, and one comes again
+when the size, the state, the scheme or the motion preference changes.
+
+| Field of `data` | Value |
+| --- | --- |
+| `canvas` | An `OffscreenCanvas`, in the first message only |
+| `width`, `height`, `scale` | Size of the window in CSS pixels, and the device pixel ratio |
+| `state` | `form`, `working`, `cancelled`, `failed` or `denied` |
+| `reducedMotion` | `true` if the person asked for less motion. Honour it |
+| `tokens` | The colours `bg`, `ink`, `muted`, `line`, `field`, `accent` and `accent-ink` as computed |
+
+It cannot read the page, the form or the session, use the network, or load HTML, SVG, images or
+fonts. It has no WebGL, `eval`, `Worker` or `postMessage`. Only the first 100 console calls are
+printed, and its errors are not shown. If it makes the page slow, the page removes it and does not
+start that version again in that tab.
+
+### Publishing
+
+These prevent publishing. The console shows up to 50, each with its file and line:
+
+| Fault | Meaning |
+| --- | --- |
+| `mark_missing`, `mark_repeated`, `mark_misplaced` | `{{sign-in}}` is not there exactly once, in an allowed place |
+| `element`, `attribute`, `identifier` | Something in `login.html` that is not allowed |
+| `malformed` | In `login.html`, a doctype or broken or unclosed HTML. In `theme.css`, an unclosed comment, string or `url(`, or another function inside `url()` or `image()`. In an SVG, a tag or comment that does not end |
+| `too_deep`, `too_many_images` | More than 64 levels of elements, or more than 200 `img` |
+| `other_site` | An address of another site, in `login.html`, `theme.css`, `scene.js` or an SVG. Comments count only in `scene.js` |
+| `data_address` | A `data:` address in `login.html` or `theme.css` |
+| `import` | `@import` in CSS |
+| `missing_file` | A file that the theme does not have, or cannot serve |
+
+Kauth does not check that CSS or `scene.js` is otherwise correct: a missing `}` or a script error
+still publishes, so look at the preview.
+
+Publishing is also refused if someone else changed the theme since you opened it. Some mistakes are
+refused earlier, at upload: a wrong name, type, content or `theme.json`, and a passed limit.
+
+Only one thing warns without preventing publishing: low contrast, under 4.5, between the button
+colour (`accent`) and its text (`accent-ink`).
+
+### A minimal theme
+
+Save these four files and upload them together. `login.html`:
+
+```html
+<main>
+  {{sign-in}}
+</main>
+```
+
+`theme.css`:
+
+```css
+.page {
+  --head-weight: 700;
+}
+
+.page[data-state="failed"] h1 {
+  color: var(--accent);
+}
+```
+
+`theme.json`:
+
+```json
+{
+  "name": "plain",
+  "tokens": {
+    "accent": { "light": "#1d4ed8", "dark": "#93c5fd" },
+    "accent-ink": { "light": "#ffffff", "dark": "#0b1220" },
+    "radius": 12
+  }
+}
+```
+
+`scene.js`:
+
+```js
+let canvas;
+
+onmessage = ({ data }) => {
+  canvas ??= data.canvas;
+  canvas.width = data.width * data.scale;
+  canvas.height = data.height * data.scale;
+  const context = canvas.getContext("2d");
+  context.fillStyle = data.tokens.accent;
+  context.fillRect(0, 0, canvas.width, 8 * data.scale);
+};
+```
+
+### When a theme goes wrong
+
+Open Kauth at its own address and sign in: that page never has a theme. In **Themes**, under **Where
+each theme is used**, give the application `nostromo` and press **Save**. If it shows **Same as
+default**, you can change the **Default** row instead. The change applies on the next load. A theme cannot be deleted while an application or the default uses it.
+
+If Kauth cannot read a theme, it shows today's page.
 
 ## Development
 

@@ -204,6 +204,9 @@ test("an administrator reviews and filters events that a member cannot read", as
     application_deleted: false,
     passkey_id: null,
     session_id: null,
+    theme_id: null,
+    theme_name: null,
+    theme_deleted: false,
   });
   await admin.route(`${ORIGIN}/api/v1/audit-events**`, (route) => {
     const older = new URL(route.request().url()).searchParams.has("before");

@@ -29,7 +29,13 @@ export type AuditOperation =
   | "application_edit"
   | "application_secret_renew"
   | "application_delete"
-  | "account_reactivate";
+  | "account_reactivate"
+  | "application_theme_change"
+  | "default_theme_change"
+  | "theme_create"
+  | "theme_publish"
+  | "theme_delete"
+  | "theme_rename";
 
 export interface AuditEventResponse {
   id: number;
@@ -50,6 +56,9 @@ export interface AuditEventResponse {
   application_deleted: boolean;
   passkey_id: string | null;
   session_id: string | null;
+  theme_id: string | null;
+  theme_name: string | null;
+  theme_deleted: boolean;
 }
 
 export interface AuditEventListResponse {

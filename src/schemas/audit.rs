@@ -24,6 +24,9 @@ pub struct AuditEventResponse {
     pub application_deleted: bool,
     pub passkey_id: Option<Uuid>,
     pub session_id: Option<Uuid>,
+    pub theme_id: Option<Uuid>,
+    pub theme_name: Option<String>,
+    pub theme_deleted: bool,
 }
 
 impl From<AuditRecord> for AuditEventResponse {
@@ -47,6 +50,9 @@ impl From<AuditRecord> for AuditEventResponse {
             application_deleted: record.application_deleted,
             passkey_id: record.passkey_id,
             session_id: record.session_id,
+            theme_id: record.theme_id,
+            theme_name: record.theme_name,
+            theme_deleted: record.theme_deleted,
         }
     }
 }

@@ -256,7 +256,7 @@ async fn account_create_migration_keeps_existing_audit_rows() {
     )
     .await;
     let existing = "SELECT (to_jsonb(e) - 'passkey_id' - 'session_id' - 'group_id' \
-         - 'application_id')::text FROM audit_events e";
+         - 'application_id' - 'theme_id')::text FROM audit_events e";
     let before: String = sqlx::query_scalar(existing)
         .fetch_one(&mut raw)
         .await
@@ -461,7 +461,7 @@ const ACCOUNTS: &str = "SELECT a::text FROM accounts a ORDER BY id";
 const SESSIONS: &str = "SELECT s::text FROM sso_sessions s ORDER BY id";
 const PASSKEYS: &str = "SELECT p::text FROM passkeys p ORDER BY id";
 const AUDITS: &str = "SELECT (to_jsonb(e) - 'passkey_id' - 'session_id' - 'group_id' \
-     - 'application_id')::text FROM audit_events e ORDER BY id";
+     - 'application_id' - 'theme_id')::text FROM audit_events e ORDER BY id";
 
 /// One passkey row and one live session row for the account.
 async fn credentials(raw: &mut PgConnection, id: Uuid) {

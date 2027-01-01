@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Scene</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        overflow: hidden;
+      }
+      canvas {
+        position: fixed;
+        inset: 0;
+        inline-size: 100%;
+        block-size: 100%;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas></canvas>
+    <template><!--kauth:scene--></template>
+    <script>
+      // Runs in the worker, before the theme's code and as a separate script, so that nothing the
+      // theme declares replaces what is kept here.
+      function boot(theme) {
+        // Only the policy forbids eval. Without the policy the worker has network: stop.
+        try {
+          eval("1");
+          return;
+        } catch {}
+        const load = importScripts.bind(self);
+        const apply = Reflect.apply;
+        const context = OffscreenCanvas.prototype.getContext;
+        const stop = Event.prototype.preventDefault;
+        // A WebGL shader can stop the whole page from painting.
+        OffscreenCanvas.prototype.getContext = function (kind, options) {
+          return kind === "2d" ? apply(context, this, ["2d", options]) : null;
+        };
+        // A flood of messages, errors or logs can block the thread of the page.
+        delete self.Worker;
+        delete self.postMessage;
+        let left = 100;
+        for (const name of Object.keys(console)) {
+          const call = console[name];
+          if (typeof call !== "function") continue;
+          console[name] = (...parts) => {
+            if (left-- > 0) apply(call, console, parts);
+          };
+        }
+        for (const type of ["error", "unhandledrejection"]) {
+          addEventListener(type, (event) => apply(stop, event, []));
+        }
+        load(theme);
+      }
+
+      const code = atob(document.querySelector("template").innerHTML);
+      const bytes = Uint8Array.from(code, (char) => char.charCodeAt(0));
+      const link = (part) => URL.createObjectURL(new Blob([part], { type: "text/javascript" }));
+      const worker = new Worker(link(`(${boot})(${JSON.stringify(link(bytes))})`));
+      let canvas = document.querySelector("canvas").transferControlToOffscreen();
+      let view;
+      function send() {
+        if (!view) return;
+        const size = { width: innerWidth, height: innerHeight, scale: devicePixelRatio };
+        worker.postMessage({ ...view, ...size, canvas }, canvas ? [canvas] : []);
+        canvas = undefined;
+      }
+      addEventListener("resize", send);
+      // Opened directly, the document would answer itself.
+      if (parent !== window) {
+        addEventListener("message", ({ source, data }) => {
+          if (source !== parent) return;
+          view = data;
+          send();
+        });
+        parent.postMessage("ready", "*");
+      }
+    </script>
+  </body>
+</html>

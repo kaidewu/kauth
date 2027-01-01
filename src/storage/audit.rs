@@ -31,7 +31,8 @@ impl PostgresStore {
              dg.id IS NOT NULL AS group_deleted, \
              e.application_id, coalesce(a.name, da.name) AS application_name, \
              da.id IS NOT NULL AS application_deleted, \
-             e.passkey_id, e.session_id \
+             e.passkey_id, e.session_id, e.theme_id, coalesce(t.name, dt.name) AS theme_name, \
+             dt.id IS NOT NULL AS theme_deleted \
              FROM audit_events e \
              LEFT JOIN accounts actor ON actor.id = e.actor_account_id \
              LEFT JOIN accounts target ON target.id = e.target_account_id \
@@ -39,6 +40,8 @@ impl PostgresStore {
              LEFT JOIN deleted_names dg ON dg.kind = 'group' AND dg.id = e.group_id \
              LEFT JOIN applications a ON a.id = e.application_id \
              LEFT JOIN deleted_names da ON da.kind = 'application' AND da.id = e.application_id \
+             LEFT JOIN themes t ON t.id = e.theme_id \
+             LEFT JOIN deleted_names dt ON dt.kind = 'theme' AND dt.id = e.theme_id \
              WHERE e.id = ANY($1) ORDER BY e.id DESC",
         )
         .bind(ids)
@@ -129,13 +132,25 @@ impl PostgresStore {
     /// Deletes the kept names that no event refers to any more.
     pub async fn delete_unused_names(&self) -> Result<u64, DependencyError> {
         let mut deleted = 0;
-        for sql in [
-            "DELETE FROM deleted_names d WHERE kind = 'group' \
-             AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.group_id = d.id)",
-            "DELETE FROM deleted_names d WHERE kind = 'application' \
-             AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.application_id = d.id)",
+        for (kind, sql) in [
+            (
+                DeletedKind::Group,
+                "DELETE FROM deleted_names d WHERE kind = $1 \
+                 AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.group_id = d.id)",
+            ),
+            (
+                DeletedKind::Application,
+                "DELETE FROM deleted_names d WHERE kind = $1 \
+                 AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.application_id = d.id)",
+            ),
+            (
+                DeletedKind::Theme,
+                "DELETE FROM deleted_names d WHERE kind = $1 \
+                 AND NOT EXISTS (SELECT 1 FROM audit_events e WHERE e.theme_id = d.id)",
+            ),
         ] {
-            deleted += sqlx::query(sql).execute(&self.pool).await?.rows_affected();
+            let query = sqlx::query(sql).bind(kind.as_str());
+            deleted += query.execute(&self.pool).await?.rows_affected();
         }
         Ok(deleted)
     }
@@ -145,6 +160,7 @@ impl PostgresStore {
 pub(super) enum DeletedKind {
     Group,
     Application,
+    Theme,
 }
 
 impl DeletedKind {
@@ -152,6 +168,7 @@ impl DeletedKind {
         match self {
             Self::Group => "group",
             Self::Application => "application",
+            Self::Theme => "theme",
         }
     }
 }
@@ -176,7 +193,16 @@ pub(super) async fn record(
     conn: &mut PgConnection,
     event: AuditEvent,
 ) -> Result<(), DependencyError> {
-    insert(conn, event, None, None, None, None).await
+    insert(conn, event, None, None, None, None, None).await
+}
+
+pub(super) async fn record_for_theme(
+    conn: &mut PgConnection,
+    event: AuditEvent,
+    application_id: Option<Uuid>,
+    theme_id: Option<Uuid>,
+) -> Result<(), DependencyError> {
+    insert(conn, event, None, None, None, application_id, theme_id).await
 }
 
 pub(super) async fn record_for_application(
@@ -185,7 +211,7 @@ pub(super) async fn record_for_application(
     application_id: Option<Uuid>,
     group_id: Option<Uuid>,
 ) -> Result<(), DependencyError> {
-    insert(conn, event, None, None, group_id, application_id).await
+    insert(conn, event, None, None, group_id, application_id, None).await
 }
 
 pub(super) async fn record_for_group(
@@ -193,7 +219,7 @@ pub(super) async fn record_for_group(
     event: AuditEvent,
     group_id: Option<Uuid>,
 ) -> Result<(), DependencyError> {
-    insert(conn, event, None, None, group_id, None).await
+    insert(conn, event, None, None, group_id, None, None).await
 }
 
 pub(super) async fn record_for_passkey(
@@ -201,7 +227,7 @@ pub(super) async fn record_for_passkey(
     event: AuditEvent,
     passkey_id: Option<Uuid>,
 ) -> Result<(), DependencyError> {
-    insert(conn, event, passkey_id, None, None, None).await
+    insert(conn, event, passkey_id, None, None, None, None).await
 }
 
 pub(super) async fn record_for_session(
@@ -209,7 +235,7 @@ pub(super) async fn record_for_session(
     event: AuditEvent,
     session_id: Option<Uuid>,
 ) -> Result<(), DependencyError> {
-    insert(conn, event, None, session_id, None, None).await
+    insert(conn, event, None, session_id, None, None, None).await
 }
 
 async fn insert(
@@ -219,6 +245,7 @@ async fn insert(
     session_id: Option<Uuid>,
     group_id: Option<Uuid>,
     application_id: Option<Uuid>,
+    theme_id: Option<Uuid>,
 ) -> Result<(), DependencyError> {
     let (outcome, reason) = match event.outcome {
         AuditOutcome::Success => ("success", None),
@@ -227,8 +254,8 @@ async fn insert(
     sqlx::query(
         "INSERT INTO audit_events \
          (operation, outcome, actor_kind, actor_account_id, target_account_id, reason, \
-         passkey_id, session_id, group_id, application_id) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+         passkey_id, session_id, group_id, application_id, theme_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
     .bind(event.operation.as_str())
     .bind(outcome)
@@ -240,6 +267,7 @@ async fn insert(
     .bind(session_id)
     .bind(group_id)
     .bind(application_id)
+    .bind(theme_id)
     .execute(conn)
     .await?;
     Ok(())

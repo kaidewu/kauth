@@ -46,6 +46,36 @@ pub enum ApiError {
     GroupInUse,
     #[error("application_name_taken")]
     ApplicationNameTaken,
+    #[error("theme_name_taken")]
+    ThemeNameTaken,
+    #[error("theme_limit_reached")]
+    ThemeLimitReached,
+    #[error("theme_built_in")]
+    ThemeBuiltIn,
+    #[error("theme_not_published")]
+    ThemeNotPublished,
+    #[error("theme_changed")]
+    ThemeChanged,
+    #[error("theme_in_use")]
+    ThemeInUse,
+    #[error("theme_too_large")]
+    ThemeTooLarge,
+    #[error("file_too_large")]
+    FileTooLarge,
+    #[error("theme_faulty")]
+    ThemeFaulty,
+    #[error("theme_too_many_files")]
+    ThemeTooManyFiles,
+    #[error("file_name_refused")]
+    FileNameRefused,
+    #[error("file_type_refused")]
+    FileTypeRefused,
+    #[error("file_content_refused")]
+    FileContentRefused,
+    #[error("theme_json_malformed")]
+    ThemeJsonMalformed,
+    #[error("theme_json_refused")]
+    ThemeJsonRefused,
     #[error("unavailable")]
     Unavailable,
     #[error("internal")]
@@ -78,6 +108,32 @@ impl ApiError {
             Self::GroupNameTaken => (StatusCode::CONFLICT, ErrorCode::GroupNameTaken),
             Self::GroupInUse => (StatusCode::CONFLICT, ErrorCode::GroupInUse),
             Self::ApplicationNameTaken => (StatusCode::CONFLICT, ErrorCode::ApplicationNameTaken),
+            Self::ThemeNameTaken => (StatusCode::CONFLICT, ErrorCode::ThemeNameTaken),
+            Self::ThemeLimitReached => (StatusCode::CONFLICT, ErrorCode::ThemeLimitReached),
+            Self::ThemeBuiltIn => (StatusCode::CONFLICT, ErrorCode::ThemeBuiltIn),
+            Self::ThemeNotPublished => (StatusCode::CONFLICT, ErrorCode::ThemeNotPublished),
+            Self::ThemeChanged => (StatusCode::CONFLICT, ErrorCode::ThemeChanged),
+            Self::ThemeInUse => (StatusCode::CONFLICT, ErrorCode::ThemeInUse),
+            Self::ThemeTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::ThemeTooLarge),
+            Self::FileTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::FileTooLarge),
+            Self::ThemeFaulty => (StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::ThemeFaulty),
+            Self::ThemeTooManyFiles => {
+                (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::ThemeTooManyFiles)
+            }
+            Self::FileNameRefused => (StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::FileNameRefused),
+            Self::FileTypeRefused => (StatusCode::UNPROCESSABLE_ENTITY, ErrorCode::FileTypeRefused),
+            Self::FileContentRefused => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::FileContentRefused,
+            ),
+            Self::ThemeJsonMalformed => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::ThemeJsonMalformed,
+            ),
+            Self::ThemeJsonRefused => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                ErrorCode::ThemeJsonRefused,
+            ),
             Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, ErrorCode::Unavailable),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, ErrorCode::Internal),
         }

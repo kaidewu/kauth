@@ -1,0 +1,88 @@
+@font-face {
+  font-family: "Figtree";
+  font-weight: 400;
+  font-display: swap;
+  src: url(figtree-latin-400-normal.woff2) format("woff2");
+}
+
+@font-face {
+  font-family: "Figtree";
+  font-weight: 500;
+  font-display: swap;
+  src: url(figtree-latin-500-normal.woff2) format("woff2");
+}
+
+@font-face {
+  font-family: "Prata";
+  font-weight: 400;
+  font-display: swap;
+  src: url(prata-latin-400-normal.woff2) format("woff2");
+}
+
+.page {
+  --bg: light-dark(oklch(91% 0.04 15), oklch(25% 0.075 345));
+  --ink: light-dark(oklch(25% 0.075 345), oklch(95% 0.018 20));
+  --muted: light-dark(oklch(40% 0.07 350), oklch(82% 0.04 10));
+  --line: light-dark(oklch(57% 0.1 5), oklch(66% 0.07 355));
+  --field: light-dark(oklch(97% 0.015 15), oklch(21% 0.065 345));
+  --accent: light-dark(oklch(41% 0.14 5), oklch(86% 0.075 25));
+  --accent-ink: light-dark(oklch(97% 0.015 15), oklch(24% 0.075 345));
+  --radius: 3px;
+  --head-weight: 400;
+  --font: "Figtree", ui-sans-serif, system-ui, sans-serif;
+  --font-head: "Prata", Georgia, serif;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  gap: 16px;
+  padding: 24px;
+}
+
+.mark {
+  justify-self: start;
+  font: 400 1.375rem/1 var(--font-head);
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-content: end stretch;
+  gap: 16px;
+  padding: 0;
+}
+
+main h1 {
+  font-size: 3.25rem;
+  letter-spacing: -0.02em;
+  line-height: 1.12;
+}
+
+@container (width >= 52rem) {
+  .page {
+    padding: 44px 56px;
+  }
+  main {
+    align-content: center;
+    inline-size: 23rem;
+  }
+  main h1 {
+    font-size: 5rem;
+    margin-block-end: 12px;
+  }
+}
+
+/* Opaque, so that the rings of the scene do not cross the icon. */
+.page #scheme {
+  background: var(--bg);
+}
+
+.page #scheme:hover {
+  background: color-mix(in oklab, currentColor 14%, var(--bg));
+}
+
+.page #scheme:focus-visible {
+  outline-offset: -4px;
+}
+
+.mark {
+  background: var(--bg);
+}

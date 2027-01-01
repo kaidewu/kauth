@@ -5,7 +5,7 @@ set -euo pipefail
 dist="${1:-$(dirname "$0")/../web/dist}"
 shift || true
 
-pages=(index.html enroll.html console.html passkeys.html groups.html applications.html audit.html denied.html invalid-request.html sign-out.html)
+pages=(index.html enroll.html console.html passkeys.html groups.html applications.html audit.html themes.html denied.html invalid-request.html sign-out.html login-sign-in.html login-denied.html login-preview-sign-in.html login-preview-denied.html)
 for page in "${pages[@]}"; do
   if [ ! -f "$dist/$page" ]; then
     echo "missing $dist/$page; run pnpm build first" >&2

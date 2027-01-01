@@ -18,6 +18,8 @@ const NAME_CLAIM_LOCK: i64 = 5001;
 pub(super) const GROUP_NAME_CLAIM_LOCK: i64 = 5002;
 /// Advisory lock held by every transaction that creates, renames or deletes an application.
 pub(super) const APPLICATION_NAME_CLAIM_LOCK: i64 = 5003;
+/// Advisory lock held by every transaction that creates a theme.
+pub(super) const THEME_NAME_CLAIM_LOCK: i64 = 5004;
 
 pub(super) struct LockedAccount {
     pub(super) account: Account,

@@ -389,8 +389,7 @@ async fn the_name_check_agrees_with_application_name() {
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
 async fn applications_migration_keeps_existing_audit_rows() {
-    const ROWS: &str =
-        "SELECT (to_jsonb(e) - 'application_id')::text FROM audit_events e ORDER BY id";
+    const ROWS: &str = "SELECT (to_jsonb(e) - 'application_id' - 'theme_id')::text FROM audit_events e ORDER BY id";
     let database = TestDatabase::create().await;
     let mut raw = database.raw().await;
     let migrator = sqlx::migrate!();

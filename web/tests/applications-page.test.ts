@@ -76,6 +76,7 @@ describe("applications page", () => {
       '<a href="/applications" aria-current="page">',
       '<a href="/groups">',
       '<a href="/audit">',
+      '<a href="/themes">',
       '<a class="link" href="/passkeys">',
     ]);
     expect(html).not.toMatch(/<script(?![^>]*\ssrc=)/);

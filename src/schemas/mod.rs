@@ -10,6 +10,7 @@ pub mod passkey;
 pub mod session;
 pub mod sign_in;
 pub mod sign_out;
+pub mod theme;
 pub mod token;
 
 pub use account::{
@@ -36,6 +37,12 @@ pub use passkey::{
 pub use session::SessionResponse;
 pub use sign_in::{BeginSignInRequest, BeginSignInResponse, FinishSignInRequest};
 pub use sign_out::{SignOutCallRequest, SignOutCallResponse};
+pub use theme::{
+    AssignThemeRequest, ColourPairResponse, CreateThemeRequest, RenameThemeRequest,
+    SavedThemeResponse, ThemeAssignmentResponse, ThemeDetailResponse, ThemeDraftResponse,
+    ThemeFaultResponse, ThemeFaultyResponse, ThemeFileResponse, ThemeOverviewResponse,
+    ThemeResponse, ThemeSettingsResponse, ThemeStateResponse,
+};
 pub use token::{
     AccessTokenClaims, IdTokenClaims, IdTokenHintClaims, TokenErrorResponse, TokenResponse,
     UserInfoResponse,

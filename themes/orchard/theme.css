@@ -1,0 +1,106 @@
+@font-face {
+  font-family: "Manrope";
+  font-weight: 400;
+  font-display: swap;
+  src: url(manrope-latin-400-normal.woff2) format("woff2");
+}
+
+@font-face {
+  font-family: "Manrope";
+  font-weight: 500;
+  font-display: swap;
+  src: url(manrope-latin-500-normal.woff2) format("woff2");
+}
+
+@font-face {
+  font-family: "Manrope";
+  font-weight: 700;
+  font-display: swap;
+  src: url(manrope-latin-700-normal.woff2) format("woff2");
+}
+
+@font-face {
+  font-family: "Gabarito";
+  font-weight: 800;
+  font-display: swap;
+  src: url(gabarito-latin-800-normal.woff2) format("woff2");
+}
+
+.page {
+  --bg: light-dark(oklch(91% 0.075 130), oklch(36% 0.075 155));
+  --ink: light-dark(oklch(29% 0.07 155), oklch(97% 0.02 95));
+  --muted: light-dark(oklch(40% 0.06 155), oklch(88% 0.03 120));
+  --line: light-dark(oklch(54% 0.08 150), oklch(70% 0.07 150));
+  --field: light-dark(oklch(99% 0.01 120), oklch(31% 0.065 155));
+  --accent: light-dark(oklch(76% 0.15 52), oklch(84% 0.11 65));
+  --accent-ink: oklch(25% 0.06 50);
+  --tile: light-dark(oklch(97% 0.03 125), oklch(42% 0.085 153));
+  --deep: light-dark(oklch(81% 0.12 138), oklch(47% 0.095 152));
+  --radius: 999px;
+  --head-weight: 800;
+  --font: "Manrope", ui-sans-serif, system-ui, sans-serif;
+  --font-head: "Gabarito", var(--font);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: space-between;
+  justify-items: center;
+  padding: 16px 16px 0;
+}
+
+main {
+  inline-size: min(100%, 27rem);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-content: start stretch;
+  gap: 14px;
+  padding: 28px;
+  border-radius: 32px;
+  background: var(--tile);
+  z-index: 1;
+}
+
+main h1 {
+  font-size: 3.25rem;
+  margin-block-end: 8px;
+  letter-spacing: -0.02em;
+}
+
+.page input {
+  padding-inline: 20px;
+}
+
+.page button {
+  font-weight: 700;
+}
+
+/* The name stands behind the card like a row of trees. */
+.mark {
+  font: 800 38cqi/0.72 var(--font-head);
+  letter-spacing: -0.05em;
+  color: var(--deep);
+  margin-block-end: -0.04em;
+  user-select: none;
+}
+
+@container (width >= 52rem) {
+  .page {
+    padding: 56px 56px 0;
+    justify-items: start;
+  }
+  main {
+    padding: 36px;
+  }
+  main h1 {
+    font-size: 4rem;
+  }
+  .mark {
+    font-size: 40cqi;
+    position: absolute;
+    inset: auto 2cqi 0 auto;
+    line-height: 0.7;
+  }
+}
+
+.page :focus-visible {
+  outline-color: var(--ink);
+}

@@ -482,7 +482,7 @@ async fn passkey_migration_keeps_existing_rows() {
     const ROWS: &str = "SELECT (to_jsonb(p) - 'last_used_at')::text FROM passkeys p \
          UNION ALL SELECT (to_jsonb(s) - 'client')::text FROM sso_sessions s \
          UNION ALL SELECT (to_jsonb(e) - 'passkey_id' - 'session_id' - 'group_id' \
-         - 'application_id')::text FROM audit_events e ORDER BY 1";
+         - 'application_id' - 'theme_id')::text FROM audit_events e ORDER BY 1";
     let database = TestDatabase::create().await;
     let mut raw = database.raw().await;
     let migrator = sqlx::migrate!();

@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Themes - Kauth</title>
+    <link rel="stylesheet" href="/src/page.css" />
+    <link rel="stylesheet" href="/src/shell.css" />
+    <link rel="stylesheet" href="/src/themes.css" />
+    <script type="module" src="/src/scheme.ts"></script>
+    <script type="module" src="/src/nav.ts"></script>
+    <script type="module" src="/src/themes.ts"></script>
+  </head>
+  <body class="shell">
+    <header class="side">
+      <span class="word">Kauth</span>
+      <nav class="index" aria-label="Console">
+        <a href="/console">Accounts</a>
+        <a href="/applications">Applications</a>
+        <a href="/groups">Groups</a>
+        <a href="/audit">Security events</a>
+        <a href="/themes" aria-current="page">Themes</a>
+      </nav>
+      <div class="who">
+        <p id="identity" class="me" hidden>
+          <span class="quiet">Signed in as</span> <span id="signed-in-user"></span>
+        </p>
+        <a class="link" href="/passkeys">Passkeys</a>
+        <button id="sign-out" class="link" type="button" disabled>Sign out</button>
+      </div>
+      <button id="scheme" class="icon" type="button"></button>
+    </header>
+    <main>
+      <div class="head">
+        <h1>Themes</h1>
+        <p id="status" role="status" tabindex="-1"></p>
+      </div>
+      <noscript><p>This page needs JavaScript.</p></noscript>
+      <ul class="skeleton" aria-hidden="true">
+        <li></li>
+        <li></li>
+        <li></li>
+        <li></li>
+      </ul>
+      <div id="management" hidden>
+        <div class="stack">
+          <section aria-labelledby="themes-title">
+            <div class="bar">
+              <h2 id="themes-title">All themes</h2>
+              <button id="upload" type="button">Upload theme</button>
+            </div>
+            <ul id="themes" class="plates"></ul>
+          </section>
+          <div id="upload-report" class="faults" role="group" tabindex="-1"
+            aria-labelledby="upload-report-title" hidden>
+            <h3 id="upload-report-title"></h3>
+            <ul id="upload-refused"></ul>
+          </div>
+          <section id="editor" class="editor" aria-labelledby="theme-title" hidden>
+            <div class="bar">
+              <div class="named">
+                <h2 id="theme-title" tabindex="-1"></h2>
+                <span id="theme-state" class="muted"></span>
+              </div>
+              <div class="pair">
+                <button id="duplicate" type="button">Duplicate</button>
+                <button id="theme-rename" type="button">Rename</button>
+                <button id="theme-delete" type="button" class="danger">Delete</button>
+                <button id="discard" type="button" class="danger">Discard draft</button>
+                <button id="publish" type="button" class="primary">Publish</button>
+              </div>
+            </div>
+            <p id="theme-uses" class="muted" hidden></p>
+            <p id="built-in-note" class="muted" hidden>
+              Built-in themes cannot be edited. Duplicate it to change it.
+            </p>
+            <p id="theme-outcome" aria-live="polite"></p>
+            <div id="faults" class="faults" role="group" tabindex="-1" aria-labelledby="faults-title" hidden>
+              <h3 id="faults-title">Not published. Fix these first.</h3>
+              <ul id="fault-list"></ul>
+            </div>
+            <p id="contrast" aria-live="polite"></p>
+            <div id="code" class="code">
+              <div class="strip">
+                <div class="tabs" role="tablist" aria-label="Theme files">
+                  <button id="tab-basics" type="button" role="tab" aria-controls="panel-basics">
+                    Basics
+                  </button>
+                  <button id="tab-0" type="button" role="tab" aria-controls="panel-0">
+                    login.html
+                  </button>
+                  <button id="tab-1" type="button" role="tab" aria-controls="panel-1">
+                    theme.css
+                  </button>
+                  <button id="tab-2" type="button" role="tab" aria-controls="panel-2">
+                    scene.js
+                  </button>
+                  <button id="tab-3" type="button" role="tab" aria-controls="panel-3">
+                    Files
+                  </button>
+                </div>
+                <p id="save-line" class="muted"></p>
+              </div>
+              <p id="save-failure" class="quiet" role="alert"></p>
+              <p id="save-recovery" class="quiet" aria-live="polite"></p>
+              <div id="save-actions" class="pair">
+                <button id="save-mine" type="button" hidden>Save mine over it</button>
+                <button id="load-saved" type="button" hidden>Load the saved one</button>
+                <button id="try-again" type="button" hidden>Try again</button>
+                <button id="close-theme" type="button" hidden>Close without saving</button>
+              </div>
+              <div id="panel-basics" role="tabpanel" aria-labelledby="tab-basics">
+                <div class="schemes">
+                  <fieldset id="basics-light">
+                    <legend>Light</legend>
+                  </fieldset>
+                  <fieldset id="basics-dark">
+                    <legend>Dark</legend>
+                  </fieldset>
+                </div>
+                <div class="corner">
+                  <label for="radius">Corner radius</label>
+                  <input id="radius" type="number" min="0" max="24" step="1" inputmode="numeric"
+                    autocomplete="off" aria-describedby="radius-unit radius-state radius-error" />
+                  <span id="radius-unit">px</span>
+                  <button id="radius-clear" type="button" aria-label="Clear corner radius" hidden>
+                    Clear
+                  </button>
+                  <span id="radius-state" class="muted"></span>
+                  <p id="radius-error" class="refusal" role="alert"></p>
+                </div>
+              </div>
+              <div id="panel-0" role="tabpanel" aria-labelledby="tab-0" hidden>
+                <textarea id="code-0" aria-label="login.html" wrap="off" spellcheck="false"
+                  autocomplete="off" autocapitalize="off"></textarea>
+              </div>
+              <div id="panel-1" role="tabpanel" aria-labelledby="tab-1" hidden>
+                <textarea id="code-1" aria-label="theme.css" wrap="off" spellcheck="false"
+                  autocomplete="off" autocapitalize="off"></textarea>
+              </div>
+              <div id="panel-2" role="tabpanel" aria-labelledby="tab-2" hidden>
+                <textarea id="code-2" aria-label="scene.js" wrap="off" spellcheck="false"
+                  autocomplete="off" autocapitalize="off"></textarea>
+              </div>
+              <div id="panel-3" role="tabpanel" aria-labelledby="tab-3" hidden>
+                <p id="files-count" class="muted"></p>
+                <ul id="file-list" class="files"></ul>
+                <p id="no-files" class="muted" hidden>No fonts or images.</p>
+                <div id="add-files" class="field">
+                  <label for="files-input">Add fonts or images</label>
+                  <input id="files-input" type="file" multiple
+                    accept=".woff2,.png,.jpg,.jpeg,.webp,.svg" aria-describedby="files-hint" />
+                  <p id="files-hint">A file with the same name is replaced.</p>
+                </div>
+              </div>
+            </div>
+            <section id="preview" class="preview" aria-labelledby="preview-title">
+              <div class="strip">
+                <h3 id="preview-title">Preview</h3>
+                <div class="looks">
+                  <label>State
+                    <select id="preview-state">
+                      <option value="form">Sign in</option>
+                      <option value="working">Waiting for the passkey</option>
+                      <option value="cancelled">Cancelled</option>
+                      <option value="long_error">Long error</option>
+                      <option value="denied">Access denied</option>
+                    </select>
+                  </label>
+                  <label>Size
+                    <select id="preview-size">
+                      <option value="desktop">Desktop</option>
+                      <option value="phone">Phone</option>
+                    </select>
+                  </label>
+                  <label>Scheme
+                    <select id="preview-scheme">
+                      <option value="light">Light</option>
+                      <option value="dark">Dark</option>
+                    </select>
+                  </label>
+                </div>
+              </div>
+              <p id="preview-line" aria-live="polite"></p>
+              <div class="pair">
+                <button id="preview-retry" type="button" hidden>Try again</button>
+                <button id="preview-show" type="button" aria-describedby="preview-line" hidden>Show preview</button>
+                <button id="preview-hide" type="button" hidden>Hide preview</button>
+              </div>
+              <div id="preview-faults" class="faults" role="group" aria-labelledby="preview-line" hidden>
+                <ul id="preview-fault-list"></ul>
+              </div>
+              <div id="preview-stage" class="stage" data-size="desktop" hidden></div>
+              <p id="preview-note" class="muted" hidden>Links and buttons do nothing here.</p>
+            </section>
+          </section>
+          <fieldset id="actions" disabled>
+            <section aria-labelledby="uses-title">
+              <div class="bar">
+                <h2 id="uses-title">Where each theme is used</h2>
+              </div>
+              <div id="wiring" class="wiring" aria-hidden="true" hidden></div>
+              <ul id="uses" class="uses"></ul>
+              <p id="no-applications" class="muted" hidden>
+                No applications yet. Register one on the applications page.
+              </p>
+              <p class="muted after">
+                Opening Kauth directly always shows today's page, so a theme cannot lock you out of
+                the console.
+              </p>
+            </section>
+          </fieldset>
+        </div>
+      </div>
+    </main>
+    <dialog id="duplicate-dialog" aria-labelledby="duplicate-title">
+      <h2 id="duplicate-title">Duplicate theme</h2>
+      <form id="duplicate-form">
+        <div class="field">
+          <label for="duplicate-name">Name of the copy</label>
+          <input id="duplicate-name" type="text" required autocomplete="off" spellcheck="false"
+            maxlength="64" aria-describedby="duplicate-hint duplicate-error" />
+          <p id="duplicate-hint">3 to 64 letters, digits, dots, dashes or underscores.</p>
+          <p id="duplicate-error" class="refusal" role="alert"></p>
+        </div>
+        <div class="pair">
+          <button id="duplicate-cancel" type="button">Cancel</button>
+          <button id="duplicate-submit" type="submit" class="primary">Duplicate</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="upload-dialog" aria-labelledby="upload-title">
+      <h2 id="upload-title">Upload theme</h2>
+      <form id="upload-form">
+        <div class="field">
+          <label for="upload-files">Files</label>
+          <input id="upload-files" type="file" multiple required
+            accept=".html,.css,.js,.json,.woff2,.png,.jpg,.jpeg,.webp,.svg"
+            aria-describedby="upload-files-hint" />
+          <p id="upload-files-hint">
+            login.html, theme.css, scene.js, theme.json, WOFF2 fonts and PNG, JPEG, WebP or SVG
+            images. 1 MB each, 20 files and 3 MB in all.
+          </p>
+        </div>
+        <div class="field">
+          <label for="upload-name">Name</label>
+          <input id="upload-name" type="text" required autocomplete="off" spellcheck="false"
+            maxlength="64" aria-describedby="upload-name-hint upload-error" />
+          <p id="upload-name-hint">3 to 64 letters, digits, dots, dashes or underscores.</p>
+          <p id="upload-error" class="refusal" role="alert"></p>
+        </div>
+        <div class="pair">
+          <button id="upload-cancel" type="button">Cancel</button>
+          <button type="submit" class="primary">Create draft</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="rename-dialog" aria-labelledby="rename-title">
+      <h2 id="rename-title">Rename theme</h2>
+      <form id="rename-form">
+        <div class="field">
+          <label for="rename-name">New name</label>
+          <input id="rename-name" type="text" required autocomplete="off" spellcheck="false"
+            autocapitalize="none" maxlength="64" aria-describedby="rename-hint rename-error" />
+          <p id="rename-hint">3 to 64 letters, digits, dots, dashes or underscores.</p>
+          <p id="rename-error" class="refusal" role="alert"></p>
+        </div>
+        <div class="pair">
+          <button id="rename-cancel" type="button">Cancel</button>
+          <button id="rename-submit" type="submit" class="primary">Rename</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-note">
+      <h2 id="delete-title">Delete <span id="delete-name"></span>?</h2>
+      <p id="delete-note"></p>
+      <form id="delete-form" method="post">
+        <div class="field">
+          <label for="delete-typed">Type <strong id="delete-expected"></strong> to confirm</label>
+          <input id="delete-typed" autocomplete="off" autocapitalize="none" spellcheck="false"
+            autofocus required />
+        </div>
+        <div class="pair">
+          <button id="delete-cancel" type="button">Cancel</button>
+          <button id="delete-submit" class="danger" type="submit" disabled>Delete theme</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-note">
+      <h2 id="confirm-title"></h2>
+      <p id="confirm-note"></p>
+      <form method="dialog" class="pair">
+        <button value="" autofocus>Cancel</button>
+        <button id="confirm-yes" value="yes" class="danger"></button>
+      </form>
+    </dialog>
+  </body>
+</html>

@@ -3,8 +3,8 @@ mod common;
 use common::{TestDatabase, execute};
 use kauth::domain::{
     ActiveSession, ApplicationName, AuditOperation, AuditPage, AuditQuery, AuditRecord,
-    AuditSubject, BrowserToken, Callbacks, GroupName, IdTokenHint, SignOutClaim, SignOutDecision,
-    TokenPurpose,
+    AuditSubject, BrowserToken, Callbacks, GRAPHITE, GroupName, IdTokenHint, SignOutClaim,
+    SignOutDecision, TokenPurpose,
 };
 use kauth::storage::PostgresStore;
 use sqlx::PgConnection;
@@ -452,6 +452,29 @@ async fn a_deleted_application_keeps_its_last_name_apart_from_its_new_holder() {
     fixture.drop_database().await;
 }
 
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
+async fn a_deleted_theme_keeps_its_last_name_while_an_event_refers_to_it() {
+    let mut fixture = Fixture::new().await;
+    execute(
+        &mut fixture.raw,
+        "INSERT INTO audit_events (operation, outcome, actor_kind, theme_id) VALUES \
+         ('theme_delete', 'success', 'operator', '00000000-0000-0000-0000-000000000007'); \
+         INSERT INTO deleted_names (kind, id, name) VALUES \
+         ('theme', '00000000-0000-0000-0000-000000000007', 'test-theme'), \
+         ('group', '00000000-0000-0000-0000-000000000007', 'test-namesake'), \
+         ('theme', '00000000-0000-0000-0000-000000000008', 'test-unused')",
+    )
+    .await;
+    let event = fixture.page(None, None).await.events.remove(0);
+    assert_eq!(event.theme_name.as_deref(), Some("test-theme"));
+    assert!(event.theme_deleted);
+    assert_eq!((event.group_name, event.group_deleted), (None, false));
+    assert_eq!(fixture.store.delete_unused_names().await, Ok(2));
+    assert_eq!(fixture.kept_names().await, ["theme:test-theme"]);
+    fixture.drop_database().await;
+}
+
 /// An event of an account that refers to everything a row can refer to.
 fn record(operation: AuditOperation, id: i64) -> AuditRecord {
     AuditRecord {
@@ -473,6 +496,9 @@ fn record(operation: AuditOperation, id: i64) -> AuditRecord {
         application_deleted: false,
         passkey_id: Some(PASSKEY),
         session_id: Some(SESSION),
+        theme_id: Some(GRAPHITE),
+        theme_name: Some("graphite".to_owned()),
+        theme_deleted: false,
     }
 }
 
@@ -490,6 +516,8 @@ fn bare(id: i64, actor_kind: &str) -> AuditRecord {
         application_name: None,
         passkey_id: None,
         session_id: None,
+        theme_id: None,
+        theme_name: None,
         ..record(AuditOperation::SignIn, id)
     }
 }
@@ -514,8 +542,8 @@ async fn each_event_is_read_with_current_names() {
     for (id, operation) in (1..).zip(AuditOperation::ALL) {
         sqlx::query(
             "INSERT INTO audit_events (operation, outcome, actor_kind, actor_account_id, \
-             target_account_id, group_id, application_id, passkey_id, session_id) \
-             VALUES ($1, 'success', 'account', $2, $3, $4, $5, $6, $7)",
+             target_account_id, group_id, application_id, passkey_id, session_id, theme_id) \
+             VALUES ($1, 'success', 'account', $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(operation.as_str())
         .bind(ADMIN)
@@ -524,6 +552,7 @@ async fn each_event_is_read_with_current_names() {
         .bind(APPLICATION)
         .bind(PASSKEY)
         .bind(SESSION)
+        .bind(GRAPHITE)
         .execute(&mut fixture.raw)
         .await
         .expect("insert event");
@@ -537,11 +566,11 @@ async fn each_event_is_read_with_current_names() {
          UPDATE accounts SET username = 'test-renamed' WHERE username = 'test-member'",
     )
     .await;
-    expected.push(bare(32, "operator"));
+    expected.push(bare(38, "operator"));
     expected.push(AuditRecord {
         outcome: "denied".to_owned(),
         reason: Some("test_reason".to_owned()),
-        ..bare(33, "unauthenticated")
+        ..bare(39, "unauthenticated")
     });
     expected.reverse();
 
@@ -698,6 +727,13 @@ async fn no_filter_or_expiry_batch_reads_through_the_table() {
     .execute(&mut fixture.raw)
     .await
     .expect("insert events");
+    // Cleaning the kept names is what reads the theme index.
+    execute(
+        &mut fixture.raw,
+        "INSERT INTO deleted_names (kind, id, name) VALUES \
+         ('theme', '00000000-0000-0000-0000-000000000009', 'test-gone-theme')",
+    )
+    .await;
     execute(&mut fixture.raw, "ANALYZE").await;
     execute(
         &mut fixture.raw,
@@ -730,6 +766,7 @@ async fn no_filter_or_expiry_batch_reads_through_the_table() {
     }
     let deleted = store.delete_expired_events().await;
     assert_eq!(deleted, Ok(1000));
+    assert_eq!(store.delete_unused_names().await, Ok(1));
     drop(store);
 
     // Statistics arrive late: wait until every index shows its scan.
@@ -741,7 +778,7 @@ async fn no_filter_or_expiry_batch_reads_through_the_table() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         after = reads(&mut fixture.raw).await;
     }
-    assert_eq!(after.0.len(), 7);
+    assert_eq!(after.0.len(), 8);
     for ((name, _, read_before), (_, scans, read)) in before.iter().zip(&after.0) {
         assert!(*scans > 0, "{name} was not used");
         if name == "audit_events_pkey" {

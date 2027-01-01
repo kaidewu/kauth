@@ -3,8 +3,8 @@ use std::fmt;
 use url::Url;
 use uuid::Uuid;
 
-use super::AccountRejection;
 use super::account::normalize_name;
+use super::{AccountRejection, ThemeRef};
 
 const MAX_CALLBACK_BYTES: usize = 512;
 const MAX_CALLBACKS: usize = 10;
@@ -89,6 +89,14 @@ impl fmt::Debug for Callbacks {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str("[redacted]")
     }
+}
+
+/// What the authorization endpoint reads about an application.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplicationEntry {
+    pub callbacks: Callbacks,
+    /// Its own theme, else the default, with the published version of a stored one.
+    pub theme: ThemeRef,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

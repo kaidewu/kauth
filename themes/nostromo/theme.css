@@ -1,0 +1,111 @@
+/* Kauth's own sign-in page as a theme: graphite and near-white, one sage tone, hairlines. */
+.page {
+  --bg: light-dark(oklch(97.5% 0.002 160), oklch(17% 0.007 165));
+  --ink: light-dark(oklch(23% 0.008 165), oklch(95.5% 0.004 160));
+  --muted: light-dark(oklch(48% 0.01 165), oklch(73% 0.01 160));
+  --line: light-dark(oklch(62% 0.012 165), oklch(56% 0.012 165));
+  --accent: light-dark(oklch(37% 0.03 165), oklch(85% 0.026 160));
+  --accent-ink: light-dark(oklch(99% 0.003 160), oklch(21% 0.012 162));
+  --alarm: light-dark(oklch(50% 0.15 28), oklch(77% 0.1 28));
+  --radius: 4px;
+  --head-weight: 700;
+  --font: -apple-system, system-ui, "Segoe UI", sans-serif;
+  grid-template-rows: auto 1fr;
+  padding: 24px;
+}
+
+.mark {
+  font-size: 1.125rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+  line-height: 2.75rem;
+}
+
+main {
+  grid-template-columns: minmax(0, 1fr);
+  place-content: end stretch;
+  padding: 0;
+}
+
+main h1 {
+  font-size: 2.75rem;
+  letter-spacing: -0.045em;
+}
+
+main p {
+  max-inline-size: 62ch;
+}
+
+main label {
+  font-size: 1rem;
+}
+
+main input {
+  padding: 8px 0;
+  border: 0;
+  border-block-end: 1px solid var(--line);
+  border-radius: 0;
+}
+
+main input:focus-visible {
+  outline: 2px solid transparent;
+  border-block-end-color: var(--accent);
+  box-shadow: 0 2px 0 var(--accent);
+}
+
+main button {
+  padding-inline: 1rem;
+}
+
+main fieldset:disabled :is(label, input) {
+  color: var(--muted);
+}
+
+main fieldset:disabled input {
+  border-block-end-style: dashed;
+}
+
+main fieldset:disabled button {
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  opacity: 0.5;
+}
+
+#status:is(
+  [data-state="failed"],
+  [data-state="unchecked"],
+  [data-state="unavailable"],
+  [data-state="rejected"]
+) {
+  color: var(--alarm);
+}
+
+.page #scheme {
+  inset: 24px 24px auto auto;
+}
+
+.page #scheme svg {
+  inline-size: 20px;
+  block-size: 20px;
+}
+
+@container (width >= 52rem) {
+  .page {
+    padding: 40px 56px;
+  }
+
+  .page #scheme {
+    inset: 40px 56px auto auto;
+  }
+
+  main {
+    align-content: center;
+    inline-size: 21rem;
+  }
+
+  main h1 {
+    margin-block-end: 12px;
+    font-size: 4rem;
+  }
+}

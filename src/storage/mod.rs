@@ -14,6 +14,8 @@ mod redis;
 mod renewal;
 mod session;
 mod sign_in;
+mod theme;
+mod theme_version;
 
 use std::sync::{Arc, OnceLock};
 
@@ -25,6 +27,7 @@ pub use error::DependencyError;
 pub use postgres::PostgresStore;
 pub use redis::EphemeralStore;
 pub use sign_in::SignInCandidate;
+pub use theme_version::{Bodies, SavedFile, ThemeLayout};
 
 #[derive(Clone)]
 pub struct Dependencies {

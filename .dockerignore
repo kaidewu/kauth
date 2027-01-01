@@ -5,6 +5,7 @@
 !Cargo.lock
 !migrations
 !src
+!themes
 !web/package.json
 !web/pnpm-lock.yaml
 !web/pnpm-workspace.yaml
@@ -15,9 +16,14 @@
 !web/groups.html
 !web/applications.html
 !web/audit.html
+!web/themes.html
 !web/denied.html
 !web/invalid-request.html
 !web/sign-out.html
+!web/login-sign-in.html
+!web/login-denied.html
+!web/login-preview-sign-in.html
+!web/login-preview-denied.html
 !web/tsconfig.json
 !web/vite.config.ts
 !web/src

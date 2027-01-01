@@ -14,8 +14,19 @@ A change to the chart alone raises only `version` in `Chart.yaml`: no new applic
 
 ## [Unreleased]
 
+### Changed
+
+- **Version 0.4.0 does not start on a database that this version has used.** Back it up before you upgrade.
+
+### Added
+
+- Login themes: each application, or all of them by default, can show its own sign-in and access denied pages. Five are built in: Nostromo (the page as it was), Graphite, Poster, Orchard and Ridge.
+- A `Themes` page and its management API to duplicate, upload, edit, preview, publish, rename and delete themes, with fonts, images, an isolated canvas scene, and colours and corners without code.
+- Theme changes are security events, and the README explains how to write a theme.
+
 ### Fixed
 
+- Many slow connections no longer use up the memory of Kauth.
 - Wrong enrollment codes no longer block the right one.
 
 ## [0.4.0] - 2026-12-27

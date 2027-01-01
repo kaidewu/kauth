@@ -1,7 +1,7 @@
 mod common;
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use axum::Router;
@@ -13,9 +13,10 @@ use common::http::{ORIGIN, assert_not_in_audit_api, forwarder, redis_store, rout
 use common::{TestDatabase, count, execute, wait_for_lock_wait};
 use kauth::config::LogLevel;
 use kauth::domain::{
-    ActiveSession, ApplicationName, BrowserToken, Callbacks, GroupName, PublicOrigin, TokenPurpose,
-    relying_party,
+    ActiveSession, ApplicationName, BrowserToken, Callbacks, GRAPHITE, GroupName, NOSTROMO,
+    PageAssets, PublicOrigin, TokenPurpose, assemble, relying_party,
 };
+use kauth::services::built_in_themes::built_in_themes;
 use kauth::storage::PostgresStore;
 use serde_json::json;
 use sqlx::PgConnection;
@@ -103,6 +104,10 @@ async fn open_session(raw: &mut PgConnection, account: Uuid) -> Session {
 impl Fixture {
     /// MEMBER, with a passkey, is in the one group allowed on the one application.
     async fn new() -> Self {
+        Self::serving(&web_dir()).await
+    }
+
+    async fn serving(web: &Path) -> Self {
         logs();
         let database = TestDatabase::create().await;
         let store = database.store().await;
@@ -146,7 +151,7 @@ impl Fixture {
             .await;
         assert_eq!(added, Ok(Ok(true)));
         let (redis, url) = forwarder().await;
-        let router = router(store.clone(), redis_store(&url).await, &web_dir());
+        let router = router(store.clone(), redis_store(&url).await, web);
         Self {
             database,
             store,
@@ -559,5 +564,198 @@ async fn neither_the_log_nor_the_audit_holds_request_values() {
     ];
     let (router, raw) = (&fixture.router, &mut fixture.raw);
     assert_not_in_audit_api(router, raw, "application_access", &secrets).await;
+    fixture.drop_database().await;
+}
+
+const SHELL: &str = "<head><!--kauth:style--></head><body><!--kauth:layout-->\
+                     <!--kauth:block--><h1>synthetic block</h1><!--kauth:end--></body>";
+
+/// A web directory with today's pages and these two shells.
+fn themed_web_dir(name: &str, shells: [Option<&str>; 2]) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("kauth-theme-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("web dir");
+    for name in [
+        "index.html",
+        "denied.html",
+        "invalid-request.html",
+        "enroll.html",
+        "sign-out.html",
+    ] {
+        std::fs::write(dir.join(name), format!("synthetic {name}")).expect("page");
+    }
+    for (name, shell) in ["login-sign-in.html", "login-denied.html"]
+        .into_iter()
+        .zip(shells)
+    {
+        if let Some(shell) = shell {
+            std::fs::write(dir.join(name), shell).expect("shell");
+        }
+    }
+    dir
+}
+
+async fn assert_graphite(response: Response<Body>, status: StatusCode) {
+    assert_eq!(response.status(), status);
+    assert_eq!(
+        response.headers()[header::CONTENT_TYPE],
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(
+        response.headers()["content-security-policy"],
+        "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; \
+         object-src 'none'"
+    );
+    assert_eq!(
+        response.headers()["cross-origin-opener-policy"],
+        "same-origin"
+    );
+    let graphite = built_in_themes()
+        .iter()
+        .find(|theme| theme.theme == GRAPHITE)
+        .expect("graphite");
+    let assets = PageAssets {
+        styles: vec![format!("/theme-files/{}/theme.css", graphite.version)],
+        scene: None,
+    };
+    let layout = include_str!("../themes/graphite/login.html");
+    let halves = layout.split_once("{{sign-in}}").expect("mark");
+    let expected = assemble(SHELL, halves, &assets).expect("page");
+    assert_eq!(text(response).await, expected);
+}
+
+/// The sign-in page of a browser without a session, and the denial of ADMIN, who is in no group.
+async fn login_pages(fixture: &mut Fixture) -> [Response<Body>; 2] {
+    let session = open_session(&mut fixture.raw, ADMIN).await;
+    let path = fixture.path(None, &[]);
+    [
+        fixture.get(&path, None).await,
+        fixture.get(&path, Some(&session)).await,
+    ]
+}
+
+async fn assert_todays_pages(fixture: &mut Fixture) {
+    let [sign_in, denied] = login_pages(fixture).await;
+    assert_page(sign_in, StatusCode::OK, "index.html").await;
+    assert_page(denied, StatusCode::FORBIDDEN, "denied.html").await;
+}
+
+async fn assert_graphite_pages(fixture: &mut Fixture) {
+    let [sign_in, denied] = login_pages(fixture).await;
+    assert_graphite(sign_in, StatusCode::OK).await;
+    assert_graphite(denied, StatusCode::FORBIDDEN).await;
+}
+
+async fn give(fixture: &Fixture, theme: Option<Uuid>) {
+    let changed = fixture
+        .store
+        .set_application_theme(&fixture.acting, fixture.application, theme)
+        .await;
+    assert_eq!(changed, Ok(Ok(true)));
+}
+
+async fn make_default(fixture: &Fixture, theme: Uuid) {
+    let changed = fixture
+        .store
+        .set_default_theme(&fixture.acting, theme)
+        .await;
+    assert_eq!(changed, Ok(Ok(true)));
+}
+
+fn log_lines(needle: &str) -> Vec<String> {
+    let log = String::from_utf8(logs().lock().expect("log lock").clone()).expect("utf-8");
+    let lines = log.lines().filter(|line| line.contains(needle));
+    lines.map(str::to_owned).collect()
+}
+
+/// Everything but the two login pages of an application.
+async fn other_pages(fixture: &Fixture) -> Vec<(StatusCode, String)> {
+    let invalid = fixture.path(Some(("client_id", "not-a-client")), &[]);
+    let mut answers = Vec::new();
+    for path in ["/", "/enroll", "/oidc/logout", &invalid] {
+        let request = Request::get(path).body(Body::empty()).expect("request");
+        let response = fixture.router.clone().oneshot(request).await;
+        let response = response.expect("response");
+        answers.push((response.status(), text(response).await));
+    }
+    answers
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn the_next_request_after_a_change_shows_the_new_theme() {
+    let web = themed_web_dir("change", [Some(SHELL), Some(SHELL)]);
+    let mut fixture = Fixture::serving(&web).await;
+    assert_todays_pages(&mut fixture).await;
+    let others = other_pages(&fixture).await;
+
+    make_default(&fixture, GRAPHITE).await;
+    assert_graphite_pages(&mut fixture).await;
+    assert_eq!(other_pages(&fixture).await, others);
+
+    give(&fixture, Some(NOSTROMO)).await;
+    assert_todays_pages(&mut fixture).await;
+
+    make_default(&fixture, NOSTROMO).await;
+    give(&fixture, Some(GRAPHITE)).await;
+    assert_graphite_pages(&mut fixture).await;
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_missing_or_broken_shell_serves_todays_page_and_says_so_once() {
+    let web = themed_web_dir("broken", [None, Some("<body>no marks</body>")]);
+    let mut fixture = Fixture::serving(&web).await;
+    give(&fixture, Some(GRAPHITE)).await;
+    assert_todays_pages(&mut fixture).await;
+    for kind in [r#""kind":"shell_unreadable""#, r#""kind":"shell""#] {
+        let lines = log_lines(kind);
+        assert_eq!(lines.len(), 1, "{kind}");
+        assert!(lines[0].contains("theme_page_failed"));
+        assert!(lines[0].contains(&GRAPHITE.to_string()));
+    }
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn a_theme_the_binary_does_not_know_serves_todays_page() {
+    let web = themed_web_dir("unknown", [Some(SHELL), Some(SHELL)]);
+    let mut fixture = Fixture::serving(&web).await;
+    execute(
+        &mut fixture.raw,
+        "INSERT INTO themes (id, name) VALUES \
+         ('00000000-0000-4000-8000-0000000000ff', 'synthetic')",
+    )
+    .await;
+    let unknown = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_00ff);
+    // No operation assigns a theme that is neither built in nor published.
+    execute(
+        &mut fixture.raw,
+        "UPDATE applications SET theme_id = '00000000-0000-4000-8000-0000000000ff'",
+    )
+    .await;
+    assert_todays_pages(&mut fixture).await;
+    let lines = log_lines(&unknown.to_string());
+    let failed = lines.iter().filter(|line| line.contains("unknown_theme"));
+    assert_eq!(failed.count(), 2);
+    fixture.drop_database().await;
+}
+
+#[tokio::test]
+#[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL and KAUTH_TEST_REDIS_URL"]
+async fn without_the_default_theme_row_sign_in_still_works() {
+    let web = themed_web_dir("no-default", [Some(SHELL), Some(SHELL)]);
+    let mut fixture = Fixture::serving(&web).await;
+    execute(&mut fixture.raw, "DELETE FROM default_theme").await;
+    assert_todays_pages(&mut fixture).await;
+
+    give(&fixture, Some(GRAPHITE)).await;
+    assert_graphite_pages(&mut fixture).await;
+
+    let unknown = Uuid::from_u128(9).to_string();
+    let path = fixture.path(Some(("client_id", &unknown)), &[]);
+    let response = fixture.get(&path, None).await;
+    assert_page(response, StatusCode::BAD_REQUEST, "invalid-request.html").await;
     fixture.drop_database().await;
 }

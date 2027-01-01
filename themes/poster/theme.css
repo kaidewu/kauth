@@ -1,0 +1,107 @@
+@font-face {
+  font-family: "Radio Canada";
+  font-weight: 400;
+  font-display: swap;
+  src: url(radio-canada-latin-400-normal.woff2) format("woff2");
+}
+
+@font-face {
+  font-family: "Radio Canada";
+  font-weight: 500;
+  font-display: swap;
+  src: url(radio-canada-latin-500-normal.woff2) format("woff2");
+}
+
+@font-face {
+  font-family: "Radio Canada Big";
+  font-weight: 700;
+  font-display: swap;
+  src: url(radio-canada-big-latin-700-normal.woff2) format("woff2");
+}
+
+.page {
+  --bg: light-dark(oklch(98% 0.004 90), oklch(18% 0.022 262));
+  --ink: light-dark(oklch(19% 0.02 260), oklch(98% 0.004 90));
+  --muted: light-dark(oklch(40% 0.02 260), oklch(82% 0.015 260));
+  --line: var(--ink);
+  --accent: var(--ink);
+  --accent-ink: var(--bg);
+  --blue: light-dark(oklch(43% 0.21 265), oklch(64% 0.18 262));
+  --red: light-dark(oklch(57% 0.22 29), oklch(64% 0.21 29));
+  --scheme-ink: var(--bg);
+  --radius: 0px;
+  --head-weight: 700;
+  --font: "Radio Canada", ui-sans-serif, system-ui, sans-serif;
+  --font-head: "Radio Canada Big", var(--font);
+  --pad: 24px;
+  --split: 72cqi;
+  background: linear-gradient(90deg, var(--bg) var(--split), var(--blue) var(--split));
+  display: grid;
+  grid-template-rows: auto 1fr;
+  padding: var(--pad);
+}
+
+.mark {
+  justify-self: start;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font: 700 1.125rem/1 var(--font-head);
+}
+
+.mark::before {
+  content: "";
+  inline-size: 28px;
+  block-size: 28px;
+  background: var(--red);
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  place-content: end stretch;
+  gap: 16px;
+  padding: 0;
+}
+
+main > :not(h1) {
+  max-inline-size: min(22rem, var(--split) - var(--pad) - 16px);
+}
+
+/* One heading, two inks: it changes colour where the blue field starts. */
+main h1 {
+  font-size: 27cqi;
+  line-height: 0.95;
+  letter-spacing: -0.055em;
+  padding-block: 0.08em 0.2em;
+  margin-inline-start: -0.04em;
+  background: linear-gradient(
+    90deg,
+    var(--ink) calc(var(--split) - var(--pad) + 0.04em),
+    var(--bg) calc(var(--split) - var(--pad) + 0.04em)
+  );
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+}
+
+.page:not([data-page="sign-in"]) h1 {
+  font-size: 13cqi;
+  text-wrap: wrap;
+}
+
+@container (width >= 52rem) {
+  .page {
+    --pad: 44px;
+    --split: 52.4cqi;
+  }
+  main > :not(h1) {
+    max-inline-size: 24rem;
+  }
+  main h1 {
+    font-size: 24cqi;
+  }
+  .page:not([data-page="sign-in"]) h1 {
+    font-size: 11cqi;
+  }
+}

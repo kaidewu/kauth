@@ -546,7 +546,7 @@ async fn a_failed_audit_insert_changes_and_allows_nothing() {
 #[tokio::test]
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
 async fn assignments_migration_keeps_existing_audit_rows() {
-    const ROWS: &str = "SELECT to_jsonb(e)::text FROM audit_events e ORDER BY id";
+    const ROWS: &str = "SELECT (to_jsonb(e) - 'theme_id')::text FROM audit_events e ORDER BY id";
     let database = TestDatabase::create().await;
     let mut raw = database.raw().await;
     let migrator = sqlx::migrate!();

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { currentScheme, schemeLabel } from "../src/scheme";
+import { currentScheme, schemeLabel, setScheme } from "../src/scheme";
 import { moodOf } from "../src/scene";
 import { traceCount, tracePositions } from "../src/views/trace";
 import type { AuditEventResponse } from "../src/types/audit";
@@ -11,6 +11,10 @@ describe("theme", () => {
     expect(currentScheme("light", true)).toBe("light");
     expect(currentScheme("anything else", false)).toBe("light");
     expect(schemeLabel("dark")).toBe("Switch to light theme");
+  });
+
+  it("sets nothing on a page without the button", () => {
+    expect(() => setScheme("dark")).not.toThrow();
   });
 });
 

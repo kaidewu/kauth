@@ -4,14 +4,16 @@ use std::sync::Arc;
 use axum::Router;
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::get;
 use tracing::Instrument;
 
 use super::cookies::BrowserCookie;
 use super::enrollment::NO_STORE;
 use super::{ApiError, page};
-use crate::services::{AuthorizationAnswer, AuthorizationFailure, AuthorizationService};
+use crate::services::{
+    AuthorizationAnswer, AuthorizationFailure, AuthorizationService, ThemeService,
+};
 
 #[derive(Clone)]
 struct Authorize {
@@ -19,10 +21,17 @@ struct Authorize {
     sign_in: Arc<PathBuf>,
     denied: Arc<PathBuf>,
     invalid_request: Arc<PathBuf>,
+    themes: Arc<ThemeService>,
+    sign_in_shell: Arc<PathBuf>,
+    denied_shell: Arc<PathBuf>,
 }
 
 /// No same-origin check: an application on another site opens this address.
-pub(super) fn authorize_router<S>(service: Arc<AuthorizationService>, web_dir: &Path) -> Router<S>
+pub(super) fn authorize_router<S>(
+    service: Arc<AuthorizationService>,
+    themes: Arc<ThemeService>,
+    web_dir: &Path,
+) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
@@ -34,6 +43,9 @@ where
             sign_in: file("index.html"),
             denied: file("denied.html"),
             invalid_request: file("invalid-request.html"),
+            themes,
+            sign_in_shell: file("login-sign-in.html"),
+            denied_shell: file("login-denied.html"),
         })
 }
 
@@ -53,22 +65,34 @@ async fn authorize(
     let answer = tokio::spawn(decide.in_current_span())
         .await
         .map_err(|_| ApiError::Internal)??;
-    let (status, path, event) = match answer {
+    let (status, path, event, themed) = match answer {
         AuthorizationAnswer::Redirect(url) => {
             return Ok((NO_STORE, Redirect::to(&url)).into_response());
         }
-        AuthorizationAnswer::SignInPage => (StatusCode::OK, &state.sign_in, "index_unreadable"),
-        AuthorizationAnswer::DeniedPage => (
+        AuthorizationAnswer::SignInPage { theme } => (
+            StatusCode::OK,
+            &state.sign_in,
+            "index_unreadable",
+            Some((theme, &state.sign_in_shell)),
+        ),
+        AuthorizationAnswer::DeniedPage { theme } => (
             StatusCode::FORBIDDEN,
             &state.denied,
             "denied_page_unreadable",
+            Some((theme, &state.denied_shell)),
         ),
         AuthorizationAnswer::InvalidRequestPage => (
             StatusCode::BAD_REQUEST,
             &state.invalid_request,
             "invalid_request_page_unreadable",
+            None,
         ),
     };
+    if let Some((theme, shell)) = themed
+        && let Some(html) = state.themes.page(theme, shell).await
+    {
+        return Ok((status, NO_STORE, Html(html)).into_response());
+    }
     let body = page(path, event, "no-store").await?;
     Ok((status, body).into_response())
 }

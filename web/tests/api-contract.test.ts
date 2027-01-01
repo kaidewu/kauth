@@ -6,6 +6,7 @@ import { createApplicationsApi, type ApplicationsApi } from "../src/api/applicat
 import { createAuditApi, type AuditApi } from "../src/api/audit";
 import { createGroupsApi, type GroupsApi } from "../src/api/groups";
 import { createSessionApi, type SessionApi } from "../src/api/session";
+import { createThemesApi, type ThemesApi } from "../src/api/themes";
 import type { AccountResponse, ActivationCodeResponse } from "../src/types/account";
 import { ERROR_CODES, type ApiResult } from "../src/types/api";
 import type { ApplicationResponse } from "../src/types/application";
@@ -22,9 +23,15 @@ interface Schema {
   enum?: unknown[];
 }
 type Content = { "application/json": { schema: Schema } };
+interface Parameter {
+  $ref?: string;
+  name?: string;
+  in?: string;
+  schema?: Schema;
+}
 interface Operation {
-  parameters?: { name?: string; in?: string; schema?: Schema }[];
-  requestBody?: { content: Content };
+  parameters?: Parameter[];
+  requestBody?: { content: Partial<Content> & { "application/octet-stream"?: unknown } };
   responses: Record<string, { content?: Content }>;
 }
 
@@ -202,6 +209,9 @@ const audit: Cases<AuditApi> = {
           application_deleted: true,
           passkey_id: id,
           session_id: id,
+          theme_id: id,
+          theme_name: "graphite",
+          theme_deleted: true,
         },
         {
           id: 1,
@@ -222,6 +232,9 @@ const audit: Cases<AuditApi> = {
           application_deleted: false,
           passkey_id: null,
           session_id: null,
+          theme_id: null,
+          theme_name: null,
+          theme_deleted: false,
         },
         {
           id: 0,
@@ -242,11 +255,61 @@ const audit: Cases<AuditApi> = {
           application_deleted: false,
           passkey_id: null,
           session_id: null,
+          theme_id: null,
+          theme_name: null,
+          theme_deleted: false,
         },
       ],
       next_before: null,
     },
   },
+};
+
+const themes: Cases<ThemesApi> = {
+  create: {
+    args: [{ name: "test-theme", copy_of: id }],
+    reply: { theme_id: id, version: id },
+  },
+  read: {
+    args: [id],
+    reply: {
+      theme_id: id,
+      name: "test-theme",
+      state: "draft",
+      version: id,
+      files: [{ name: "theme.css", size: 6 }],
+      login_html: "<main>{{sign-in}}</main>",
+      theme_css: "body{}",
+      scene_js: "",
+      settings: {
+        name: null,
+        bg: { light: "#FBF9F4", dark: null },
+        ink: { light: null, dark: null },
+        accent: { light: null, dark: null },
+        accent_ink: { light: null, dark: null },
+        field: { light: null, dark: null },
+        radius: 6,
+      },
+    },
+  },
+  save: { args: [id, "theme.css", id, "body{}"], reply: { version: id, state: "draft" } },
+  remove: { args: [id, "logo.png", id], reply: { version: id, state: "draft" } },
+  publish: { args: [id, id], reply: undefined },
+  preview: { args: [{ themeId: id, version: id }, "sign-in"], reply: undefined },
+  discard: { args: [id, id], reply: undefined },
+  rename: { args: [id, "test-renamed"], reply: undefined },
+  destroy: { args: [id], reply: undefined },
+  list: {
+    args: [],
+    reply: {
+      themes: [{ theme_id: id, name: "graphite", state: "built_in" }],
+      default_theme_id: id,
+      applications: [{ client_id: id, name: "test-wiki", theme_id: null }],
+    },
+  },
+  assignDefault: { args: [id], reply: undefined },
+  assign: { args: [id, id], reply: undefined },
+  clear: { args: [id], reply: undefined },
 };
 
 // `begin` and `finish` belong to the sign-in page, which the document does not cover.
@@ -296,17 +359,21 @@ function contract<Api>(
     called.add(key);
 
     for (const [query, raw] of sent!.url.searchParams) {
-      const parameter = operation.parameters?.find((p) => p.in === "query" && p.name === query);
+      const parameter = operation.parameters
+        ?.map((p) => follow(p as Schema) as Parameter)
+        .find((p) => p.in === "query" && p.name === query);
       expect(parameter, `query ${query}`).toBeDefined();
       const schema = parameter!.schema!;
       validate(schema, follow(schema).type === "integer" ? Number(raw) : raw, query);
     }
 
-    const request = operation.requestBody?.content["application/json"].schema;
+    const request = operation.requestBody?.content["application/json"]?.schema;
     if (request) validate(request, JSON.parse(sent!.body!));
-    else expect(sent!.body).toBeUndefined();
+    else if (operation.requestBody?.content["application/octet-stream"]) {
+      expect(args).toContain(sent!.body);
+    } else expect(sent!.body).toBeUndefined();
 
-    const response = operation.responses[success(operation)].content?.["application/json"].schema;
+    const response = operation.responses[success(operation)].content?.["application/json"]?.schema;
     if (response) validate(response, reply);
     else expect(reply).toBeUndefined();
     expect(result).toEqual({ ok: true, value: reply });
@@ -319,6 +386,7 @@ describe("console clients against openapi.json", () => {
   contract("applications", createApplicationsApi, applications);
   contract("audit", createAuditApi, audit);
   contract("session", createSessionApi, session);
+  contract("themes", createThemesApi, themes);
 
   it("calls every documented operation", () => {
     const documented = Object.entries(document.paths).flatMap(([template, operations]) =>
@@ -348,7 +416,12 @@ describe("console clients against openapi.json", () => {
   });
 
   it("has the error codes of the covered pages", () => {
-    const uncovered = ["enrollment_rejected", "sign_in_rejected", "passkey_rejected", "last_passkey"];
+    const uncovered = [
+      "enrollment_rejected",
+      "sign_in_rejected",
+      "passkey_rejected",
+      "last_passkey",
+    ];
     const expected = ERROR_CODES.filter((code) => !uncovered.includes(code)).sort();
     const answered = Object.values(document.components.responses).flatMap(
       (response) => response.content["application/json"].schema.properties!.error.enum,
@@ -365,7 +438,7 @@ describe("console clients against openapi.json", () => {
 
   it("knows every place that calls the API", () => {
     expect(readdirSync(path("../src/api")).sort()).toEqual(
-      ["accounts", "applications", "audit", "enrollment", "groups", "http", "passkeys", "session", "sign-out"].map(
+      ["accounts", "applications", "audit", "enrollment", "groups", "http", "passkeys", "session", "sign-out", "themes"].map(
         (name) => `${name}.ts`,
       ),
     );

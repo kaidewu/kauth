@@ -314,7 +314,10 @@ async fn every_documented_application_response_is_exercised_and_matches() {
         let status = StatusCode::SERVICE_UNAVAILABLE;
         conforms(&down, &mut seen, "down", call, status, Some("unavailable")).await;
     }
-    assert_eq!(seen, documented(APPLICATIONS));
+    // The theme of an application is covered by themes_http.
+    let mut expected = documented(APPLICATIONS);
+    expected.retain(|(path, _, _)| !path.ends_with("/theme"));
+    assert_eq!(seen, expected);
 
     assert_eq!(count(&mut fixture.raw, "applications").await, 1);
     assert_eq!(fixture.counts(&UNTOUCHED).await, untouched);

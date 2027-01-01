@@ -48,6 +48,16 @@ function mountToggle(button: HTMLButtonElement) {
   });
   system.addEventListener("change", paint);
   paint();
+  repaint = paint;
+}
+
+let repaint: (() => void) | undefined;
+
+/** Shows a scheme without remembering it. Nothing to do on a page without the button. */
+export function setScheme(scheme: Scheme) {
+  if (!repaint) return;
+  document.documentElement.style.colorScheme = scheme;
+  repaint();
 }
 
 const button = typeof document === "undefined" ? null : document.getElementById("scheme");

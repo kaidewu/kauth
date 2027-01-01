@@ -5,7 +5,7 @@ use uuid::Uuid;
 
 use super::{
     AccessDenial, AccountRejection, ApplicationRejection, EnrollmentRejection, ExchangeRejection,
-    GroupRejection, PasskeyRejection, RenewalRejection, SignInRejection,
+    GroupRejection, PasskeyRejection, RenewalRejection, SignInRejection, ThemeRejection,
 };
 
 /// How long a security event is kept after it happened.
@@ -53,10 +53,16 @@ pub enum AuditOperation {
     ApplicationSecretRenew,
     ApplicationDelete,
     AccountReactivate,
+    ApplicationThemeChange,
+    DefaultThemeChange,
+    ThemeCreate,
+    ThemePublish,
+    ThemeDelete,
+    ThemeRename,
 }
 
 impl AuditOperation {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 37] = [
         Self::AdministratorBootstrap,
         Self::EnrollmentCodeIssue,
         Self::EnrollmentCodeVerify,
@@ -88,6 +94,12 @@ impl AuditOperation {
         Self::ApplicationSecretRenew,
         Self::ApplicationDelete,
         Self::AccountReactivate,
+        Self::ApplicationThemeChange,
+        Self::DefaultThemeChange,
+        Self::ThemeCreate,
+        Self::ThemePublish,
+        Self::ThemeDelete,
+        Self::ThemeRename,
     ];
 
     pub fn parse(raw: &str) -> Option<Self> {
@@ -129,6 +141,12 @@ impl AuditOperation {
             Self::ApplicationSecretRenew => "application_secret_renew",
             Self::ApplicationDelete => "application_delete",
             Self::AccountReactivate => "account_reactivate",
+            Self::ApplicationThemeChange => "application_theme_change",
+            Self::DefaultThemeChange => "default_theme_change",
+            Self::ThemeCreate => "theme_create",
+            Self::ThemePublish => "theme_publish",
+            Self::ThemeDelete => "theme_delete",
+            Self::ThemeRename => "theme_rename",
         }
     }
 }
@@ -170,6 +188,7 @@ pub enum AuditReason {
     Access(AccessDenial),
     Exchange(ExchangeRejection),
     Renewal(RenewalRejection),
+    Theme(ThemeRejection),
 }
 
 impl AuditReason {
@@ -186,6 +205,7 @@ impl AuditReason {
             Self::Access(denial) => denial.as_str(),
             Self::Exchange(rejection) => rejection.as_str(),
             Self::Renewal(rejection) => rejection.as_str(),
+            Self::Theme(rejection) => rejection.as_str(),
         }
     }
 }
@@ -270,6 +290,10 @@ pub struct AuditRecord {
     pub application_deleted: bool,
     pub passkey_id: Option<Uuid>,
     pub session_id: Option<Uuid>,
+    pub theme_id: Option<Uuid>,
+    pub theme_name: Option<String>,
+    /// `theme_name` is then the name the theme had when it was deleted.
+    pub theme_deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

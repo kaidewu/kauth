@@ -3,7 +3,7 @@
   "info": {
     "title": "Kauth management API",
     "version": "0.4.0",
-    "description": "Account, group and application management and security event review. Every operation is for administrators, except the two on the session. A request that exceeds the time limit is answered 408, and a body declared larger than 16 KiB is answered 413; neither uses ErrorResponse."
+    "description": "Account, group and application management and security event review. Every operation is for administrators, except the two on the session. A request that exceeds the time limit is answered 408, and a body declared larger than 16 KiB is answered 413; neither uses ErrorResponse. Saving a file of a theme takes up to 1 MiB instead, and answers 413 with ErrorResponse."
   },
   "security": [{ "sessionCookie": [] }],
   "paths": {
@@ -43,7 +43,7 @@
       "get": {
         "operationId": "listAuditEvents",
         "summary": "List security events, newest first, in pages of 50",
-        "description": "Names are the current names, not those at the time of the event; a deleted group or application shows its last name, with group_deleted or application_deleted true. Access events (application_access, token_exchange) can be frequent. token_renewal holds only refusals: one for each refresh token and reason, and one an hour for unknown tokens of an application. Events are deleted 365 days after they happened. Reading is not audited.",
+        "description": "Names are the current names, not those at the time of the event; a deleted group, application or theme shows its last name, with group_deleted, application_deleted or theme_deleted true. Access events (application_access, token_exchange) can be frequent. token_renewal holds only refusals: one for each refresh token and reason, and one an hour for unknown tokens of an application. Events are deleted 365 days after they happened. Reading is not audited.",
         "parameters": [
           {
             "name": "before",
@@ -874,6 +874,339 @@
           "503": { "$ref": "#/components/responses/Unavailable" }
         }
       }
+    },
+    "/api/v1/themes": {
+      "get": {
+        "operationId": "listThemes",
+        "summary": "Read the themes, the default and the choice of every application",
+        "description": "As of one moment. An application with a null theme_id uses the default.",
+        "responses": {
+          "200": {
+            "description": "Themes, default and applications.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ThemeOverviewResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "post": {
+        "operationId": "createTheme",
+        "summary": "Create a theme",
+        "description": "With copy_of, copies the published version of that theme, or the draft of a theme without one; without it, the theme has no files. The new theme is a draft.",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/CreateThemeRequest" } }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The draft.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ThemeDraftResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ThemeNotCreated" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/themes/{theme_id}": {
+      "get": {
+        "operationId": "readTheme",
+        "summary": "Read a theme and its code",
+        "description": "The draft, or the published version without one. A code file the theme does not have is empty.",
+        "parameters": [{ "$ref": "#/components/parameters/ThemeId" }],
+        "responses": {
+          "200": {
+            "description": "The theme.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/ThemeDetailResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "patch": {
+        "operationId": "renameTheme",
+        "summary": "Rename a theme",
+        "description": "Applies at once, without publishing. The name it already has succeeds and writes no event.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/ThemeId" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/RenameThemeRequest" } } }
+        },
+        "responses": {
+          "204": { "description": "Renamed." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ThemeNotRenamed" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "deleteTheme",
+        "summary": "Delete a theme",
+        "description": "Its published version, draft and files go with it. Refused while an application or the default uses it.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/ThemeId" }
+        ],
+        "responses": {
+          "204": { "description": "Deleted." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ThemeNotDeleted" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/themes/{theme_id}/files/{file}": {
+      "put": {
+        "operationId": "saveThemeFile",
+        "summary": "Save one file of the draft",
+        "description": "At most 1 MiB a file, 20 files and 3 MiB a theme. The file is login.html, theme.css, scene.js or theme.json, or a WOFF2 font or a PNG, JPEG, WebP or SVG image with its extension in lower case, and its content must match. Code is UTF-8 without control characters other than tab, LF and CR. An empty scene.js removes the file.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/ThemeId" },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          { "$ref": "#/components/parameters/Base" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": { "application/octet-stream": { "schema": { "type": "string", "format": "binary" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Saved; version is the new address of the draft.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/SavedThemeResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ThemeNotChanged" },
+          "413": { "$ref": "#/components/responses/ThemeTooLarge" },
+          "422": { "$ref": "#/components/responses/FileRefused" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "removeThemeFile",
+        "summary": "Remove a font or an image from the draft",
+        "description": "A file that is not there succeeds with the same version and makes no draft.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/ThemeId" },
+          {
+            "name": "file",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" }
+          },
+          { "$ref": "#/components/parameters/Base" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed; version is the address of the draft, or of the published version without one.",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/SavedThemeResponse" } }
+            }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ThemeNotChanged" },
+          "422": { "$ref": "#/components/responses/FileNotRemovable" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/themes/{theme_id}/publication": {
+      "post": {
+        "operationId": "publishTheme",
+        "summary": "Check the draft and publish it",
+        "description": "Without a draft, succeeds and changes nothing.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/ThemeId" },
+          { "$ref": "#/components/parameters/Base" }
+        ],
+        "responses": {
+          "204": { "description": "There is no draft left." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ThemeNotChanged" },
+          "422": { "$ref": "#/components/responses/ThemeFaulty" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/themes/{theme_id}/preview/{page}": {
+      "get": {
+        "operationId": "previewTheme",
+        "summary": "Read a page of a theme as it would be shown",
+        "description": "Assembled as the real page, from the draft, or the published version without one. It has an opaque origin and no passkey or form. Nothing is changed or recorded.",
+        "parameters": [
+          { "$ref": "#/components/parameters/ThemeId" },
+          {
+            "name": "page",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "enum": ["sign-in", "denied"] }
+          },
+          {
+            "name": "base",
+            "in": "query",
+            "required": true,
+            "description": "The version the editor reads: the draft, or the published one without a draft.",
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The page.",
+            "content": { "text/html": { "schema": { "type": "string" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": {
+            "description": "The theme changed since the base version.",
+            "content": { "application/json": { "schema": {
+              "$ref": "#/components/schemas/ErrorResponse",
+              "properties": { "error": { "enum": ["theme_changed"] } }
+            } } }
+          },
+          "422": { "$ref": "#/components/responses/ThemeFaulty" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/themes/{theme_id}/draft": {
+      "delete": {
+        "operationId": "discardThemeDraft",
+        "summary": "Discard the draft",
+        "description": "A theme that was never published is deleted with it. Without a draft, succeeds and changes nothing.",
+        "parameters": [
+          { "$ref": "#/components/parameters/Origin" },
+          { "$ref": "#/components/parameters/ThemeId" },
+          { "$ref": "#/components/parameters/Base" }
+        ],
+        "responses": {
+          "204": { "description": "There is no draft left." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ThemeNotChanged" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/default-theme": {
+      "put": {
+        "operationId": "setDefaultTheme",
+        "summary": "Choose the theme of applications without their own",
+        "description": "The next sign-in or denied page of those applications shows it. Opening Kauth directly always shows today's page. The theme it already is succeeds and is not audited. A theme that is neither built in nor published is refused.",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/AssignThemeRequest" } }
+          }
+        },
+        "responses": {
+          "204": { "description": "It is the default." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ThemeNotPublished" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
+    },
+    "/api/v1/applications/{client_id}/theme": {
+      "put": {
+        "operationId": "setApplicationTheme",
+        "summary": "Give an application its own theme",
+        "description": "Its next sign-in or denied page shows it, whatever the default. The theme it already has succeeds and is not audited. A theme that is neither built in nor published is refused.",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }, { "$ref": "#/components/parameters/ClientId" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": { "schema": { "$ref": "#/components/schemas/AssignThemeRequest" } }
+          }
+        },
+        "responses": {
+          "204": { "description": "The application has the theme." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/ThemeNotPublished" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      },
+      "delete": {
+        "operationId": "clearApplicationTheme",
+        "summary": "Return an application to the default theme",
+        "description": "Repeating it succeeds and is not audited. Any request body is ignored.",
+        "parameters": [{ "$ref": "#/components/parameters/Origin" }, { "$ref": "#/components/parameters/ClientId" }],
+        "responses": {
+          "204": { "description": "The application uses the default." },
+          "400": { "$ref": "#/components/responses/InvalidRequest" },
+          "401": { "$ref": "#/components/responses/Unauthenticated" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "500": { "$ref": "#/components/responses/Internal" },
+          "503": { "$ref": "#/components/responses/Unavailable" }
+        }
+      }
     }
   },
   "components": {
@@ -904,6 +1237,19 @@
         "in": "path",
         "required": true,
         "schema": { "type": "string", "format": "uuid" }
+      },
+      "ThemeId": {
+        "name": "theme_id",
+        "in": "path",
+        "required": true,
+        "schema": { "type": "string", "format": "uuid" }
+      },
+      "Base": {
+        "name": "base",
+        "in": "query",
+        "required": true,
+        "description": "The version the change was made on: the draft, or the published one without a draft.",
+        "schema": { "type": "string", "format": "uuid" }
       }
     },
     "responses": {
@@ -929,7 +1275,7 @@
         } } }
       },
       "NotFound": {
-        "description": "No account, group or application has this id, or the account has no active session with the session id.",
+        "description": "No account, group, application or theme has this id, or the account has no active session with the session id.",
         "content": { "application/json": { "schema": {
           "$ref": "#/components/schemas/ErrorResponse",
           "properties": { "error": { "enum": ["not_found"] } }
@@ -1005,6 +1351,74 @@
           "properties": { "error": { "enum": ["application_name_taken"] } }
         } } }
       },
+      "ThemeNotPublished": {
+        "description": "The theme is neither built in nor published.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["theme_not_published"] } }
+        } } }
+      },
+      "ThemeNotCreated": {
+        "description": "The name is taken, or there are as many own themes as allowed.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["theme_name_taken", "theme_limit_reached"] } }
+        } } }
+      },
+      "ThemeNotChanged": {
+        "description": "The theme changed since the base version, or is built in.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["theme_changed", "theme_built_in"] } }
+        } } }
+      },
+      "ThemeNotRenamed": {
+        "description": "The name is taken, or the theme is built in.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["theme_name_taken", "theme_built_in"] } }
+        } } }
+      },
+      "ThemeNotDeleted": {
+        "description": "An application or the default uses the theme, or it is built in.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["theme_in_use", "theme_built_in"] } }
+        } } }
+      },
+      "ThemeTooLarge": {
+        "description": "The file, or the theme with it, is over its limit.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["file_too_large", "theme_too_large", "theme_too_many_files"] } }
+        } } }
+      },
+      "FileRefused": {
+        "description": "The name, the type or the content of the file is not accepted.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["file_name_refused", "file_type_refused", "file_content_refused", "theme_json_malformed", "theme_json_refused"] } }
+        } } }
+      },
+      "FileNotRemovable": {
+        "description": "Only fonts and images can be removed.",
+        "content": { "application/json": { "schema": {
+          "$ref": "#/components/schemas/ErrorResponse",
+          "properties": { "error": { "enum": ["file_name_refused", "file_type_refused"] } }
+        } } }
+      },
+      "ThemeFaulty": {
+        "description": "The draft does not pass the checks. At most 50 faults.",
+        "content": { "application/json": { "schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["error", "faults"],
+          "properties": {
+            "error": { "type": "string", "enum": ["theme_faulty"] },
+            "faults": { "type": "array", "items": { "$ref": "#/components/schemas/ThemeFaultResponse" } }
+          }
+        } } }
+      },
       "Internal": {
         "description": "Unexpected failure.",
         "content": { "application/json": { "schema": {
@@ -1033,7 +1447,11 @@
               "username_taken", "email_taken", "account_not_pending", "cannot_disable_self",
               "account_not_recoverable", "account_not_active", "cannot_remove_own_role",
               "initial_administrator_protected", "group_name_taken", "application_name_taken",
-              "group_in_use", "internal", "unavailable"
+              "group_in_use", "theme_not_published",
+              "theme_name_taken", "theme_limit_reached", "theme_built_in", "theme_changed",
+              "theme_too_large", "file_too_large", "theme_faulty", "theme_too_many_files",
+              "theme_in_use", "file_name_refused", "file_type_refused", "file_content_refused",
+              "theme_json_malformed", "theme_json_refused", "internal", "unavailable"
             ]
           }
         }
@@ -1057,7 +1475,9 @@
           "application_group_add", "application_group_remove", "application_access",
           "token_exchange", "administrator_grant", "administrator_revoke", "account_email_change",
           "token_renewal", "group_rename", "group_delete", "application_edit",
-          "application_secret_renew", "application_delete", "account_reactivate"
+          "application_secret_renew", "application_delete", "account_reactivate",
+          "application_theme_change", "default_theme_change", "theme_create", "theme_publish",
+          "theme_delete", "theme_rename"
         ]
       },
       "AuditEventResponse": {
@@ -1067,7 +1487,8 @@
           "id", "occurred_at", "operation", "outcome", "reason", "actor_kind", "actor_id",
           "actor_username", "target_account_id", "target_username", "group_id", "group_name",
           "group_deleted", "application_id", "application_name",
-          "application_deleted", "passkey_id", "session_id"
+          "application_deleted", "passkey_id", "session_id", "theme_id", "theme_name",
+          "theme_deleted"
         ],
         "properties": {
           "id": { "type": "integer", "description": "The page cursor." },
@@ -1087,7 +1508,10 @@
           "application_name": { "type": ["string", "null"], "description": "The last name, for a deleted application." },
           "application_deleted": { "type": "boolean", "description": "False for an event without an application." },
           "passkey_id": { "type": ["string", "null"], "format": "uuid", "description": "A reference, not a credential." },
-          "session_id": { "type": ["string", "null"], "format": "uuid", "description": "A reference, not a credential." }
+          "session_id": { "type": ["string", "null"], "format": "uuid", "description": "A reference, not a credential." },
+          "theme_id": { "type": ["string", "null"], "format": "uuid", "description": "Null when an application went back to the default." },
+          "theme_name": { "type": ["string", "null"], "description": "The last name, for a deleted theme." },
+          "theme_deleted": { "type": "boolean", "description": "False for an event without a theme." }
         }
       },
       "AuditEventListResponse": {
@@ -1345,6 +1769,149 @@
             "description": "Returned once and never readable again. For the application's backend only, never for browser code.",
             "pattern": "^[0-9a-f]{64}$"
           }
+        }
+      },
+      "AssignThemeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["theme_id"],
+        "properties": {
+          "theme_id": { "type": "string", "format": "uuid" }
+        }
+      },
+      "ThemeOverviewResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["themes", "default_theme_id", "applications"],
+        "properties": {
+          "themes": { "type": "array", "items": { "$ref": "#/components/schemas/ThemeResponse" } },
+          "default_theme_id": { "type": "string", "format": "uuid" },
+          "applications": { "type": "array", "items": { "$ref": "#/components/schemas/ThemeAssignmentResponse" } }
+        }
+      },
+      "ThemeResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["theme_id", "name", "state"],
+        "properties": {
+          "theme_id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "state": { "type": "string", "enum": ["built_in", "draft", "published", "changed"] }
+        }
+      },
+      "ThemeAssignmentResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["client_id", "name", "theme_id"],
+        "properties": {
+          "client_id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "theme_id": { "type": ["string", "null"], "format": "uuid", "description": "Null means the default." }
+        }
+      },
+      "CreateThemeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "3 to 64 characters." },
+          "copy_of": { "type": "string", "format": "uuid", "description": "Without it, the draft has no files." }
+        }
+      },
+      "RenameThemeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "description": "3 to 64 characters." }
+        }
+      },
+      "ThemeDraftResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["theme_id", "version"],
+        "properties": {
+          "theme_id": { "type": "string", "format": "uuid" },
+          "version": { "type": "string", "format": "uuid" }
+        }
+      },
+      "SavedThemeResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["version", "state"],
+        "properties": {
+          "version": { "type": "string", "format": "uuid" },
+          "state": { "type": "string", "enum": ["draft", "published", "changed"] }
+        }
+      },
+      "ThemeFileResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "size"],
+        "properties": {
+          "name": { "type": "string" },
+          "size": { "type": "integer" }
+        }
+      },
+      "ThemeDetailResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "theme_id", "name", "state", "version", "files", "login_html", "theme_css", "scene_js",
+          "settings"
+        ],
+        "properties": {
+          "theme_id": { "type": "string", "format": "uuid" },
+          "name": { "type": "string" },
+          "state": { "type": "string", "enum": ["built_in", "draft", "published", "changed"] },
+          "version": { "type": "string", "format": "uuid" },
+          "files": { "type": "array", "items": { "$ref": "#/components/schemas/ThemeFileResponse" } },
+          "login_html": { "type": "string" },
+          "theme_css": { "type": "string" },
+          "scene_js": { "type": "string" },
+          "settings": { "$ref": "#/components/schemas/ThemeSettingsResponse" }
+        }
+      },
+      "ColourPairResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["light", "dark"],
+        "properties": {
+          "light": { "type": ["string", "null"], "pattern": "^#[0-9a-fA-F]{6}$" },
+          "dark": { "type": ["string", "null"], "pattern": "^#[0-9a-fA-F]{6}$" }
+        }
+      },
+      "ThemeSettingsResponse": {
+        "type": "object",
+        "description": "The values of theme.json, each null when unset.",
+        "additionalProperties": false,
+        "required": ["name", "bg", "ink", "accent", "accent_ink", "field", "radius"],
+        "properties": {
+          "name": { "type": ["string", "null"] },
+          "bg": { "$ref": "#/components/schemas/ColourPairResponse" },
+          "ink": { "$ref": "#/components/schemas/ColourPairResponse" },
+          "accent": { "$ref": "#/components/schemas/ColourPairResponse" },
+          "accent_ink": { "$ref": "#/components/schemas/ColourPairResponse" },
+          "field": { "$ref": "#/components/schemas/ColourPairResponse" },
+          "radius": { "type": ["integer", "null"], "description": "From 0 to 24." }
+        }
+      },
+      "ThemeFaultResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "line", "fault", "detail"],
+        "properties": {
+          "file": { "type": "string", "description": "A code file or an SVG file." },
+          "line": { "type": "integer" },
+          "fault": {
+            "type": "string",
+            "enum": [
+              "mark_missing", "mark_repeated", "mark_misplaced", "element", "attribute",
+              "identifier", "malformed", "too_deep", "too_many_images", "other_site",
+              "data_address", "import", "missing_file"
+            ]
+          },
+          "detail": { "type": ["string", "null"] }
         }
       }
     }

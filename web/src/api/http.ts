@@ -7,6 +7,8 @@ export interface JsonRequest {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
   body?: unknown;
+  /** Sent as it is, instead of `body`. */
+  bytes?: string | Blob;
   expected: number;
   credentials: RequestCredentials;
 }
@@ -17,21 +19,23 @@ export const readNothing = async () => undefined;
 
 export async function send<T>(
   fetcher: typeof fetch,
-  { method, path, body, expected, credentials }: JsonRequest,
+  { method, path, body, bytes, expected, credentials }: JsonRequest,
   read: (response: Response) => Promise<T>,
+  refusal?: (body: unknown) => object,
 ): Promise<ApiResult<T>> {
+  const type = bytes === undefined ? "application/json" : "application/octet-stream";
+  const sent = bytes ?? (body === undefined ? undefined : JSON.stringify(body));
   try {
     const response = await fetcher(path, {
       method,
-      ...(body === undefined
-        ? {}
-        : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+      ...(sent === undefined ? {} : { headers: { "content-type": type }, body: sent }),
       cache: "no-store",
       credentials,
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (response.status !== expected) {
-      return { ok: false, error: await failure(response) };
+      const answer = (await response.json()) as unknown;
+      return { ok: false, error: failure(answer), ...refusal?.(answer) };
     }
     return { ok: true, value: await read(response) };
   } catch {
@@ -39,7 +43,7 @@ export async function send<T>(
   }
 }
 
-async function failure(response: Response): Promise<ApiFailure> {
-  const body = (await response.json()) as Partial<ErrorResponse> | null;
+function failure(answer: unknown): ApiFailure {
+  const body = answer as Partial<ErrorResponse> | null;
   return ERROR_CODES.find((code) => code === body?.error) ?? "no_answer";
 }

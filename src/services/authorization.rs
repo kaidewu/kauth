@@ -3,7 +3,7 @@ use uuid::Uuid;
 use crate::domain::{
     AccessDenial, AuthorizationDecision, AuthorizationError, AuthorizationQuery,
     AuthorizationRefusal, AuthorizationRequest, BrowserToken, CallbackResponse, PublicOrigin,
-    TokenPurpose, UntrustedRequest, callback_url,
+    ThemeRef, TokenPurpose, UntrustedRequest, callback_url,
 };
 use crate::storage::{Dependencies, DependencyError, SharedDependencies};
 
@@ -11,8 +11,12 @@ use crate::storage::{Dependencies, DependencyError, SharedDependencies};
 pub enum AuthorizationAnswer {
     /// To the registered callback, with a code or an error.
     Redirect(String),
-    SignInPage,
-    DeniedPage,
+    SignInPage {
+        theme: ThemeRef,
+    },
+    DeniedPage {
+        theme: ThemeRef,
+    },
     InvalidRequestPage,
 }
 
@@ -48,16 +52,16 @@ impl AuthorizationService {
             Err(reason) => return Ok(untrusted(reason)),
         };
         let deps = self.dependencies()?;
-        let callbacks = deps
+        let entry = deps
             .postgres
-            .application_callbacks(query.client_id())
+            .application_entry(query.client_id())
             .await
             .map_err(unavailable("postgres"))?;
-        let Some(callbacks) = callbacks else {
+        let Some(entry) = entry else {
             return Ok(untrusted(UntrustedRequest::UnknownClient));
         };
-        match query.validate(&callbacks) {
-            Ok(request) => self.decide(deps, &request, session).await,
+        match query.validate(&entry.callbacks) {
+            Ok(request) => self.decide(deps, &request, entry.theme, session).await,
             Err(AuthorizationRefusal::Untrusted(reason)) => Ok(untrusted(reason)),
             Err(AuthorizationRefusal::Error {
                 application_id,
@@ -75,6 +79,7 @@ impl AuthorizationService {
         &self,
         deps: &Dependencies,
         request: &AuthorizationRequest,
+        theme: ThemeRef,
         session: Option<&BrowserToken>,
     ) -> Result<AuthorizationAnswer, AuthorizationFailure> {
         let application_id = request.application_id;
@@ -111,7 +116,7 @@ impl AuthorizationService {
                 refused(application_id, AuthorizationError::LoginRequired);
                 answer_error(AuthorizationError::LoginRequired)
             }
-            AuthorizationDecision::SignInRequired => Ok(AuthorizationAnswer::SignInPage),
+            AuthorizationDecision::SignInRequired => Ok(AuthorizationAnswer::SignInPage { theme }),
             // Deleted since its callbacks were read: never redirect to them.
             AuthorizationDecision::Denied {
                 denial: AccessDenial::UnknownApplication,
@@ -127,7 +132,7 @@ impl AuthorizationService {
                 if request.prompt_none {
                     answer_error(AuthorizationError::AccessDenied)
                 } else {
-                    Ok(AuthorizationAnswer::DeniedPage)
+                    Ok(AuthorizationAnswer::DeniedPage { theme })
                 }
             }
         }

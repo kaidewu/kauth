@@ -1,0 +1,595 @@
+/* The themes page: the plates, the wiring and one row for each choice. */
+
+#management .stack {
+  gap: 2.25rem;
+}
+
+.plates {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 10rem), 1fr));
+  gap: 1rem;
+  max-inline-size: 48rem;
+}
+
+.plates li {
+  display: grid;
+  align-content: start;
+  gap: 0.25rem;
+}
+
+/* The whole plate is the button: no line of its own, the drawing is framed. */
+.plates button {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.25rem 0.75rem;
+  inline-size: 100%;
+  padding: 0 0 0.25rem;
+  border: 0;
+  font-weight: 400;
+  text-align: start;
+}
+
+.plates button:hover:enabled svg {
+  border-color: var(--ink);
+}
+
+.plates [aria-pressed="true"] svg,
+.plates [aria-pressed="true"]:hover svg {
+  border-color: var(--accent);
+}
+
+.plates [aria-pressed="true"] strong {
+  box-shadow: 0 2px 0 var(--accent);
+}
+
+.plates svg {
+  inline-size: 100%;
+  margin-block-end: 0.5rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  fill: none;
+  stroke: var(--line);
+}
+
+.plates path,
+.wiring path {
+  vector-effect: non-scaling-stroke;
+}
+
+.plates span,
+.plates p {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.plates p {
+  overflow-wrap: anywhere;
+}
+
+.wiring {
+  display: none;
+  grid-template-columns: minmax(0, 12rem) minmax(0, 1fr) minmax(0, 9rem);
+  margin-block-end: 1.5rem;
+}
+
+.wiring ul {
+  display: grid;
+  grid-auto-rows: minmax(0, 1fr);
+}
+
+.wiring li {
+  align-self: center;
+  overflow: hidden;
+  font-size: 0.875rem;
+  line-height: 2rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wiring .from li {
+  padding-inline-end: 0.75rem;
+  text-align: end;
+}
+
+.wiring .to li {
+  padding-inline-start: 0.75rem;
+}
+
+.wiring svg {
+  inline-size: 100%;
+  block-size: 100%;
+  min-block-size: 0;
+  contain: size;
+  overflow: visible;
+  fill: none;
+  stroke: var(--line);
+}
+
+.wiring .own {
+  stroke: var(--accent);
+}
+
+.wiring .follows {
+  stroke-dasharray: 3 4;
+}
+
+.uses {
+  border-block: 1px solid var(--hair);
+}
+
+.uses li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.375rem 0.75rem;
+  padding-block: 0.625rem;
+}
+
+.uses li + li {
+  border-block-start: 1px solid var(--hair);
+}
+
+.uses label {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
+
+/* The same line and corners as the plates. */
+.uses select,
+.looks select,
+.code textarea,
+#duplicate-name,
+#upload-name {
+  padding-inline: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.uses select,
+.looks select {
+  padding-inline-end: 2rem;
+  background-position:
+    calc(100% - 14px) 50%,
+    calc(100% - 9px) 50%;
+}
+
+.uses select:focus-visible,
+.looks select:focus-visible,
+.code textarea:focus-visible,
+#duplicate-name:focus-visible,
+#upload-name:focus-visible {
+  border-color: var(--accent);
+  box-shadow: none;
+  outline: 3px solid color-mix(in oklab, var(--accent) 65%, var(--ground));
+  outline-offset: 2px;
+}
+
+/* After the focus rules: a refused field is the focused one. */
+:is(#duplicate-name, #upload-name, #rename-name, #radius)[aria-invalid="true"] {
+  border-color: var(--alarm);
+}
+
+/* The underlined fields draw their focus as a shadow, which would cover the line. */
+:is(#rename-name, #radius)[aria-invalid="true"] {
+  box-shadow: 0 1px 0 var(--alarm);
+}
+
+:is(#rename-name, #radius)[aria-invalid="true"]:focus-visible {
+  box-shadow: 0 3px 0 var(--alarm);
+}
+
+.uses button.clean {
+  visibility: hidden;
+}
+
+.after {
+  margin-block-start: 0.75rem;
+}
+
+#no-applications {
+  margin-block-start: 0.75rem;
+}
+
+/* The editor of the chosen theme. */
+
+.editor > * + * {
+  margin-block-start: 0.75rem;
+}
+
+.editor .bar {
+  flex-wrap: wrap;
+  gap: 0.5rem 1.5rem;
+}
+
+.named {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 0.75rem;
+  min-inline-size: 0;
+}
+
+#theme-outcome:empty {
+  margin: 0;
+}
+
+#theme-title {
+  color: var(--ink);
+  font-size: 1.25rem;
+  letter-spacing: -0.02em;
+}
+
+#theme-outcome[data-state="failed"],
+#duplicate-error,
+#upload-error,
+#rename-error,
+.faults h3,
+#save-line:is(
+    [data-state="conflict"],
+    [data-state="deleted"],
+    [data-state="session_ended"],
+    [data-state="not_saved"]
+  ) {
+  color: var(--alarm);
+}
+
+.faults {
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.faults button {
+  justify-content: start;
+  inline-size: 100%;
+  padding-block: 0.5rem;
+  padding-inline: 0;
+  border-width: 0 0 1px;
+  border-color: var(--hair);
+  border-radius: 0;
+  font-weight: 400;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+.faults li:last-child button {
+  border-width: 0;
+}
+
+.strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 1rem;
+  border-block-end: 1px solid var(--hair);
+  margin-block-end: 0.75rem;
+}
+
+/* A file name may have no place to break; in the dialog's grid only `anywhere` helps. */
+#upload-refused,
+#theme-outcome,
+#confirm-title,
+#confirm-note,
+#delete-title,
+#delete-form label,
+#theme-title,
+#theme-uses,
+.plates strong {
+  overflow-wrap: anywhere;
+}
+
+/* Flex items: without this a long name keeps its full width. */
+#theme-title,
+.plates strong {
+  min-inline-size: 0;
+}
+
+#upload-refused li {
+  padding-block: 0.5rem;
+}
+
+#upload-refused li + li {
+  border-block-start: 1px solid var(--hair);
+}
+
+#panel-3 > * + * {
+  margin-block-start: 0.75rem;
+}
+
+.files {
+  border-block: 1px solid var(--hair);
+}
+
+.files li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+  padding-block: 0.375rem;
+}
+
+.files li + li {
+  border-block-start: 1px solid var(--hair);
+}
+
+/* The name takes the line on a phone, and breaks anywhere. */
+.file-name {
+  flex: 1 1 8rem;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+#add-files input,
+#upload-files {
+  max-inline-size: 100%;
+}
+
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.tabs button {
+  padding-inline: 0.5rem;
+  border: 0;
+  border-radius: 0;
+  color: var(--muted);
+}
+
+.tabs [aria-selected="true"] {
+  color: var(--ink);
+  font-weight: 600;
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.tabs :focus-visible {
+  outline-offset: -3px;
+}
+
+#save-line {
+  padding-block: 0.5rem;
+  font-size: 0.875rem;
+}
+
+#save-actions:has(button:not([hidden])) {
+  margin-block-end: 0.75rem;
+}
+
+.code textarea {
+  block-size: 24rem;
+  padding-block: 0.75rem;
+  font: 400 0.8125rem / 1.6 var(--mono);
+  white-space: pre;
+  tab-size: 2;
+}
+
+/* Basics: the colours of each scheme and the corners. */
+
+#panel-basics {
+  container-type: inline-size;
+}
+
+.schemes {
+  display: grid;
+  gap: 1rem 1.5rem;
+}
+
+.schemes fieldset {
+  padding: 0;
+  margin: 0;
+}
+
+.schemes legend {
+  padding: 0 0 0.5rem;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.swatch {
+  display: grid;
+  grid-template: "label input clear" "state input clear" / minmax(0, 1fr) auto 4.25rem;
+  align-items: center;
+  column-gap: 0.5rem;
+  padding-block: 0.375rem;
+  border-block-start: 1px solid var(--hair);
+}
+
+.swatch label {
+  grid-area: label;
+}
+
+.swatch span,
+#radius-state {
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.swatch span {
+  grid-area: state;
+}
+
+.swatch button {
+  grid-area: clear;
+  padding-inline: 0.5rem;
+}
+
+.swatch input[type="color"] {
+  grid-area: input;
+  inline-size: 44px;
+  block-size: 44px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: none;
+  cursor: pointer;
+}
+
+.swatch input[type="color"]:focus-visible {
+  outline: 3px solid color-mix(in oklab, var(--accent) 65%, var(--ground));
+  outline-offset: 2px;
+  box-shadow: none;
+}
+
+.swatch input[type="color"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+input[type="color"]::-webkit-color-swatch-wrapper {
+  padding: 0;
+}
+
+input[type="color"]::-webkit-color-swatch {
+  border: 0;
+  border-radius: calc(var(--radius) - 1px);
+}
+
+input[type="color"]::-moz-color-swatch {
+  border: 0;
+  border-radius: calc(var(--radius) - 1px);
+}
+
+.corner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding-block: 0.5rem;
+  margin-block-start: 1rem;
+  border-block: 1px solid var(--hair);
+}
+
+.corner label {
+  margin-inline-end: 0.5rem;
+}
+
+.corner input {
+  inline-size: 5rem;
+}
+
+#radius-error {
+  flex-basis: 100%;
+  color: var(--alarm);
+}
+
+#radius-error:empty {
+  margin: 0;
+}
+
+/* Always in the page, so that the warning is announced when it appears. */
+#contrast:not(:empty) {
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+#contrast:empty {
+  margin: 0;
+}
+
+@container (width >= 30rem) {
+  .schemes {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.preview > * + * {
+  margin-block-start: 0.75rem;
+}
+
+.preview h3 {
+  padding-block: 0.5rem;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.looks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  padding-block-end: 0.5rem;
+}
+
+.looks label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.875rem;
+}
+
+#preview-line:empty,
+.preview .pair:not(:has(button:not([hidden]))) {
+  margin: 0;
+}
+
+#preview-line[data-state="failed"],
+#preview-line[data-state="faulty"] {
+  color: var(--alarm);
+}
+
+/* The frame keeps the size of a screen and is drawn smaller; the script gives the factor. */
+.stage {
+  --width: 1280;
+  --height: 800;
+  box-sizing: content-box;
+  max-inline-size: calc(var(--width) * 1px);
+  aspect-ratio: var(--width) / var(--height);
+  margin-inline: auto;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.stage[data-size="phone"] {
+  --width: 390;
+  --height: 760;
+}
+
+/* The ring inside the frame is scaled down with it, too thin to see. */
+.stage[data-held] {
+  outline: 3px solid color-mix(in oklab, var(--accent) 65%, var(--ground));
+  outline-offset: 2px;
+}
+
+.stage iframe {
+  display: block;
+  inline-size: calc(var(--width) * 1px);
+  block-size: calc(var(--height) * 1px);
+  border: 0;
+  transform: scale(var(--fit, 0.25));
+  transform-origin: 0 0;
+}
+
+@container (width >= 56rem) {
+  #editor:not([hidden]) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    column-gap: 1.5rem;
+  }
+
+  #editor > :not(.code, .preview) {
+    grid-column: 1 / -1;
+  }
+}
+
+@container (width >= 40rem) {
+  .wiring:not([hidden]) {
+    display: grid;
+  }
+
+  .uses li {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 15rem) auto;
+  }
+
+  .uses label {
+    grid-column: auto;
+  }
+
+  .tabs button {
+    padding-inline: 0.75rem;
+  }
+}

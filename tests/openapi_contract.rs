@@ -25,12 +25,14 @@ const UNDOCUMENTED: [&str; 6] = [
     "/api/v1/enrollment/credential",
 ];
 const PERSONAL: &str = "/api/v1/passkeys";
-const TESTED: [&str; 5] = [
+const TESTED: [&str; 7] = [
     SESSION,
     "/api/v1/accounts",
     "/api/v1/groups",
     "/api/v1/applications",
     "/api/v1/audit-events",
+    "/api/v1/themes",
+    "/api/v1/default-theme",
 ];
 
 fn paths() -> serde_json::Map<String, Value> {

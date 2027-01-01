@@ -39,10 +39,12 @@ function actor({ actor_kind, actor_username, actor_id }: AuditEventResponse): st
 export function partyLines(event: AuditEventResponse): string[] {
   const group = event.group_name ?? event.group_id;
   const application = event.application_name ?? event.application_id;
+  const theme = event.theme_name ?? event.theme_id;
   const targets: [string, string | null][] = [
     ["User", event.target_username ?? event.target_account_id],
     ["Group", event.group_deleted ? `${group} (deleted)` : group],
     ["Application", event.application_deleted ? `${application} (deleted)` : application],
+    ["Theme", event.theme_deleted ? `${theme} (deleted)` : theme],
     ["Passkey", event.passkey_id],
     ["Session", event.session_id],
   ];

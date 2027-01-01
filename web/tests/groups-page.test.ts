@@ -84,6 +84,7 @@ describe("groups page", () => {
       '<a href="/applications">',
       '<a href="/groups" aria-current="page">',
       '<a href="/audit">',
+      '<a href="/themes">',
       '<a class="link" href="/passkeys">',
     ]);
     expect(html).not.toMatch(/<script(?![^>]*\ssrc=)/);

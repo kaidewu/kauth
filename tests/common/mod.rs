@@ -253,6 +253,27 @@ pub async fn application_audit_rows(conn: &mut PgConnection) -> Vec<ApplicationA
     .expect("audit rows")
 }
 
+/// (operation, outcome, actor, application, theme, reason).
+pub type ThemeAuditRow = (
+    String,
+    String,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<Uuid>,
+    Option<String>,
+);
+
+pub async fn theme_audit_rows(conn: &mut PgConnection) -> Vec<ThemeAuditRow> {
+    sqlx::query_as(
+        "SELECT operation, outcome, actor_account_id, application_id, theme_id, reason \
+         FROM audit_events WHERE operation IN ('application_theme_change', \
+         'default_theme_change') ORDER BY id",
+    )
+    .fetch_all(conn)
+    .await
+    .expect("audit rows")
+}
+
 /// (operation, outcome, actor_kind, actor, target, application, group, reason).
 pub type AccessAuditRow = (
     String,

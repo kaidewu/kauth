@@ -514,7 +514,7 @@ async fn sessions_migration_keeps_existing_audit_rows() {
     .await;
     let store = database.store().await;
     store.migrate().await.expect("migrate");
-    assert_eq!(store.applied_migrations().await.expect("count"), 24);
+    assert_eq!(store.applied_migrations().await.expect("count"), 28);
     assert_eq!(count(&mut raw, "audit_events").await, 1);
     let unnamed = sqlx::query(
         "INSERT INTO audit_events (operation, outcome, actor_kind) \
@@ -958,8 +958,8 @@ async fn two_sessions_revoking_each_other_leave_one() {
 #[ignore = "requires KAUTH_TEST_DATABASE_ADMIN_URL"]
 async fn session_revoke_migration_keeps_sessions_and_audit_rows() {
     const ROWS: &str = "SELECT (to_jsonb(s) - 'client')::text FROM sso_sessions s \
-         UNION ALL SELECT (to_jsonb(e) - 'session_id' - 'group_id' - 'application_id')::text \
-         FROM audit_events e ORDER BY 1";
+         UNION ALL SELECT (to_jsonb(e) - 'session_id' - 'group_id' - 'application_id' \
+         - 'theme_id')::text FROM audit_events e ORDER BY 1";
     let database = TestDatabase::create().await;
     let mut raw = database.raw().await;
     let migrator = sqlx::migrate!();

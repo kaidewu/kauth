@@ -5,12 +5,13 @@ use super::access::application_remains;
 use super::account::lock_account;
 use super::renewal::{delete_old_tokens, store_token};
 use super::session::is_live;
+use super::theme::default_or_nostromo;
 use super::{DependencyError, PostgresStore, audit, decide_access};
 use crate::domain::{
-    APPLICATION_ACCESS_SECS, AUTHORIZATION_CODE_SECS, AccessDenial, AccountStatus, AuditActor,
-    AuditEvent, AuditOperation, AuditOutcome, AuditReason, AuthorizationDecision,
-    AuthorizationRequest, Callbacks, ExchangeRejection, IdentityGrant, SESSION_ABSOLUTE_SECS,
-    Scopes, TokenRequest,
+    APPLICATION_ACCESS_SECS, AUTHORIZATION_CODE_SECS, AccessDenial, AccountStatus,
+    ApplicationEntry, AuditActor, AuditEvent, AuditOperation, AuditOutcome, AuditReason,
+    AuthorizationDecision, AuthorizationRequest, Callbacks, ExchangeRejection, IdentityGrant,
+    SESSION_ABSOLUTE_SECS, Scopes, ThemeRef, TokenRequest,
 };
 
 /// What the store decided for a code or a refresh token of an authenticated application.
@@ -203,18 +204,31 @@ impl PostgresStore {
     }
 
     /// `None` for an unknown application.
-    pub async fn application_callbacks(
+    pub async fn application_entry(
         &self,
-        application_id: Uuid,
-    ) -> Result<Option<Callbacks>, DependencyError> {
-        let callbacks: Option<Vec<String>> =
-            sqlx::query_scalar("SELECT callbacks FROM applications WHERE id = $1")
-                .bind(application_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        callbacks
-            .map(|raw| Callbacks::parse(&raw).map_err(|_| DependencyError::Other))
-            .transpose()
+        application: Uuid,
+    ) -> Result<Option<ApplicationEntry>, DependencyError> {
+        // A scalar subquery, so that a missing default row does not hide the application.
+        let row: Option<(Vec<String>, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
+            "SELECT a.callbacks, c.theme_id, v.address FROM applications a \
+             CROSS JOIN LATERAL (SELECT coalesce(a.theme_id, \
+             (SELECT theme_id FROM default_theme)) AS theme_id) c \
+             LEFT JOIN theme_versions v ON v.theme_id = c.theme_id AND v.state = 'published' \
+             WHERE a.id = $1",
+        )
+        .bind(application)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|(callbacks, theme, version)| {
+            Ok(ApplicationEntry {
+                callbacks: Callbacks::parse(&callbacks).map_err(|_| DependencyError::Other)?,
+                theme: ThemeRef {
+                    theme: default_or_nostromo(theme),
+                    version,
+                },
+            })
+        })
+        .transpose()
     }
 
     /// Decides a validated request and stores the code hash only when it is granted. A denial is

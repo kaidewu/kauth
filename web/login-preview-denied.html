@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Access denied - Kauth</title>
+    <link rel="stylesheet" href="/src/login-base.css" />
+    <script type="module" src="/src/login-preview.ts"></script>
+    <script type="module" src="/src/scheme.ts"></script>
+    <script type="module" src="/src/login-state.ts"></script>
+    <script type="module" src="/src/login-scene.ts"></script>
+    <!--kauth:style-->
+  </head>
+  <body class="root">
+    <div class="page" data-page="denied" data-state="denied">
+      <button id="scheme" type="button"></button>
+      <!--kauth:layout--><!--kauth:block-->
+      <h1>Access denied</h1>
+      <p>You do not have access to this application.</p>
+      <p>Ask your administrator if you need it.</p>
+      <noscript><p>This page needs JavaScript to return to the application.</p></noscript>
+      <p id="return-line" hidden><a id="return">Return to the application</a></p>
+      <p><a href="/">Use another account</a></p>
+    <!--kauth:end-->
+    </div>
+  </body>
+</html>

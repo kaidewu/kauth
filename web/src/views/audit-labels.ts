@@ -32,4 +32,10 @@ export const AUDIT_LABELS: Record<AuditOperation, string> = {
   application_secret_renew: "Client secret renewed",
   application_delete: "Application deleted",
   account_reactivate: "Account reactivated",
+  application_theme_change: "Application theme changed",
+  default_theme_change: "Default theme changed",
+  theme_create: "Theme created",
+  theme_publish: "Theme published",
+  theme_delete: "Theme deleted",
+  theme_rename: "Theme renamed",
 };

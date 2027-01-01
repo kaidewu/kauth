@@ -1,0 +1,246 @@
+/* Kauth's own layer under every login theme. A theme is unlayered, so it wins over all of it,
+ * except the !important rules: a layered !important beats any the theme can write. */
+@layer kauth {
+  :root {
+    color-scheme: light dark;
+  }
+
+  html,
+  body {
+    margin: 0;
+    overflow-x: clip;
+  }
+
+  .root {
+    container-type: inline-size;
+    min-block-size: 100svh;
+  }
+
+  .page {
+    --bg: light-dark(oklch(98% 0.006 85), oklch(17% 0.008 250));
+    --ink: light-dark(oklch(19% 0.01 60), oklch(95% 0.005 250));
+    --muted: light-dark(oklch(45% 0.012 60), oklch(74% 0.01 250));
+    --line: light-dark(oklch(58% 0.012 70), oklch(56% 0.012 250));
+    --field: transparent;
+    --accent: light-dark(oklch(48% 0.12 70), oklch(82% 0.15 80));
+    --accent-ink: light-dark(oklch(99% 0.005 85), oklch(18% 0.04 75));
+    --radius: 6px;
+    --font: ui-sans-serif, system-ui, sans-serif;
+    --font-head: var(--font);
+    --head-weight: 500;
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    box-sizing: border-box;
+    min-block-size: 100svh;
+    overflow: clip;
+    background: var(--bg);
+    color: var(--ink);
+    font: 400 1rem/1.5 var(--font);
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .page *,
+  .page *::before,
+  .page *::after {
+    box-sizing: border-box;
+  }
+
+  .page [hidden] {
+    display: none !important;
+  }
+
+  /* A light color-scheme, as in the scene document, keeps the frame transparent. */
+  .page #scene {
+    position: absolute;
+    inset: 0;
+    z-index: -1 !important;
+    inline-size: 100%;
+    block-size: 100%;
+    border: 0;
+    color-scheme: light !important;
+    pointer-events: none !important;
+  }
+
+  /* Without a scene document, the frame would paint an opaque error page over the background. */
+  .page #scene:not([data-ready]) {
+    visibility: hidden !important;
+  }
+
+  .page main {
+    display: grid;
+    grid-template-columns: minmax(0, 24rem);
+    place-content: center;
+    gap: 16px;
+    padding: 96px 24px 24px;
+  }
+
+  .page p {
+    margin: 0;
+    text-wrap: pretty;
+  }
+
+  .page strong {
+    overflow-wrap: anywhere;
+  }
+
+  .page h1 {
+    min-inline-size: 0;
+    margin: 0;
+    font: var(--head-weight) 2.5rem/1.04 var(--font-head);
+    letter-spacing: -0.03em;
+    overflow-wrap: break-word;
+    text-wrap: balance;
+  }
+
+  .page fieldset {
+    display: grid;
+    gap: 6px;
+    min-inline-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .page label {
+    font-size: 0.9375rem;
+    font-weight: 500;
+  }
+
+  .page input {
+    inline-size: 100%;
+    min-block-size: 48px;
+    margin-block-end: 12px;
+    padding-inline: 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--field);
+    color: inherit;
+    font: inherit;
+  }
+
+  .page button {
+    min-block-size: 48px;
+    padding-inline: 20px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius);
+    background: var(--accent);
+    color: var(--accent-ink);
+    font: inherit;
+    font-weight: 500;
+    cursor: pointer;
+    transition: transform 120ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  .page button:active:enabled {
+    transform: translateY(1px);
+  }
+
+  .page button:hover:enabled {
+    background: color-mix(in oklab, var(--accent) 88%, var(--ink));
+  }
+
+  .page #sign-out {
+    border-color: var(--line);
+    background: transparent;
+    color: inherit;
+  }
+
+  .page #sign-out:hover:enabled {
+    background: color-mix(in oklab, var(--ink) 8%, transparent);
+  }
+
+  /* Not faded: a waiting form keeps readable text. */
+  .page fieldset:disabled :is(input, button) {
+    border-style: dashed;
+    border-color: var(--line);
+    color: var(--muted);
+    cursor: not-allowed;
+  }
+
+  .page fieldset:disabled button {
+    background: transparent;
+  }
+
+  .page :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+
+  .page input:focus-visible {
+    outline-offset: -3px;
+  }
+
+  .page a {
+    color: inherit;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.18em;
+  }
+
+  .page a:hover {
+    text-decoration-thickness: 2px;
+  }
+
+  .page #scheme {
+    position: absolute;
+    inset-block-start: 20px;
+    inset-inline-end: 20px;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    inline-size: 44px;
+    block-size: 44px;
+    min-block-size: 0;
+    padding: 0;
+    border-color: transparent;
+    background: transparent;
+    color: var(--scheme-ink, var(--ink));
+  }
+
+  .page #scheme:empty {
+    visibility: hidden;
+  }
+
+  .page #scheme:hover {
+    background: color-mix(in oklab, currentColor 14%, transparent);
+  }
+
+  .page #scheme:focus-visible {
+    outline-color: currentColor;
+  }
+
+  .page #scheme svg {
+    inline-size: 22px;
+    block-size: 22px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+
+  .page #status {
+    min-block-size: 1lh;
+    color: var(--muted);
+    /* Focused by a script, so that the new state is read out. */
+    outline: none;
+  }
+
+  .page #session {
+    display: grid;
+    justify-items: start;
+    gap: 12px;
+  }
+
+  @media (forced-colors: active) {
+    .page :focus-visible {
+      outline: 3px solid Highlight;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .page button {
+      transition: none;
+    }
+  }
+}

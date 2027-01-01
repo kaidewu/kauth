@@ -1,0 +1,33 @@
+@font-face {
+  font-family: "Host Grotesk";
+  font-style: normal;
+  font-weight: 300 800;
+  font-display: swap;
+  src: url(host-grotesk.woff2) format("woff2");
+}
+
+.page {
+  --font: "Host Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --panel: light-dark(oklch(99.5% 0.003 85), oklch(21% 0.009 250));
+  --well: light-dark(oklch(95% 0.008 85), oklch(13.5% 0.007 250));
+  --rule: light-dark(oklch(87% 0.008 80), oklch(31% 0.01 250));
+  --field: var(--well);
+  display: grid; padding: 16px;
+}
+.panel { position: relative; display: grid; border: 1px solid var(--rule); border-radius: 10px; background: var(--panel); overflow: clip; }
+.page #scheme { inset: 32px 32px auto auto; }
+.mark { position: absolute; inset: 24px auto auto 24px; font-weight: 500; }
+main { display: grid; grid-template-columns: minmax(0, 1fr); align-content: end; gap: 16px; padding: 96px 24px 24px; }
+main h1 { font-size: 3rem; margin-block-end: 24px; }
+
+@container (width >= 52rem) {
+  .page { padding: 24px; }
+  /* The explicit rows let the left column span every block that follows. */
+  main { grid-template-columns: 7fr 5fr; grid-template-rows: 1fr repeat(6, auto); gap: 0; padding: 0; }
+  main::before { content: ""; grid-area: 1 / 1 / -1 / 2; background: var(--well); border-inline-end: 1px solid var(--rule); }
+  main::after { content: ""; grid-area: 1 / 2; }
+  main h1 { grid-area: 1 / 1 / -1 / 2; align-self: end; padding: 0 40px 36px; margin: 0; font-size: clamp(4rem, 9cqi, 7rem); max-inline-size: 7ch; }
+  main > :not(h1) { grid-column: 2; margin: 0 48px 16px; }
+  main > :last-child { margin-block-end: 36px; }
+  .mark { inset: 32px auto auto 40px; font-size: 1.125rem; }
+}
