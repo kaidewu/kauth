@@ -14,6 +14,8 @@ A change to the chart alone raises only `version` in `Chart.yaml`: no new applic
 
 ## [Unreleased]
 
+## [0.5.0] - 2027-01-01
+
 ### Changed
 
 - **Version 0.4.0 does not start on a database that this version has used.** Back it up before you upgrade.
@@ -28,6 +30,7 @@ A change to the chart alone raises only `version` in `Chart.yaml`: no new applic
 
 - Many slow connections no longer use up the memory of Kauth.
 - Wrong enrollment codes no longer block the right one.
+- The Redis that the chart runs no longer logs `unexpected eof while reading` every five seconds.
 
 ## [0.4.0] - 2026-12-27
 

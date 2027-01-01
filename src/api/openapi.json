@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Kauth management API",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "Account, group and application management and security event review. Every operation is for administrators, except the two on the session. A request that exceeds the time limit is answered 408, and a body declared larger than 16 KiB is answered 413; neither uses ErrorResponse. Saving a file of a theme takes up to 1 MiB instead, and answers 413 with ErrorResponse."
   },
   "security": [{ "sessionCookie": [] }],

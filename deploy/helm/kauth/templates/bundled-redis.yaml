@@ -89,9 +89,9 @@ spec:
             capabilities:
               drop: ["ALL"]
           readinessProbe:
-            # The default user is off, so an unauthenticated PING would fail.
-            tcpSocket:
-              port: redis
+            # PING answers NOAUTH, which is enough. A tcpSocket probe skips TLS and Redis logs each one.
+            exec:
+              command: ["redis-cli", "--tls", "--insecure", "-p", "6379", "ping"]
             periodSeconds: 5
           resources:
             {{- toYaml .Values.redis.bundled.resources | nindent 12 }}
